@@ -11,8 +11,30 @@ This is the detailed design of the "Postgres-backed catalog service" chosen in
 | Quadrant | Question it answers | Document |
 |---|---|---|
 | Tutorial | "Show me it working." | [tutorial.md](./tutorial.md) |
+| How-to | "How do I page the owner, review access, add a kind, react to changes?" | [how-to.md](./how-to.md) |
 | Reference | "What exactly are the tables, functions, views and roles?" | [reference.md](./reference.md) |
-| Explanation | "Why is it built this way?" | [explanation.md](./explanation.md) |
+| Explanation | "Why is it built this way?" Starts with [the model in seven ideas](./explanation.md#the-model-in-seven-ideas). | [explanation.md](./explanation.md) |
+
+## What it is for
+
+The store answers questions that otherwise mean asking several systems and
+several people. Each of these is a single query, filtered to what the person
+asking may see:
+
+| Who | Question | How-to |
+|---|---|---|
+| On-call engineer | Who owns this alerting queue, and how do I reach them? | [find who to page](./how-to.md#find-who-to-page-for-a-resource) |
+| Incident commander | What else goes down with this service, and whose is it? | [find what an outage will take down](./how-to.md#find-what-an-outage-will-take-down) |
+| Team lead, FinOps | What does my team own, and what does it cost? | [list what a team owns](./how-to.md#list-what-a-team-owns-and-what-it-costs) |
+| Engineering manager | Search takes over Commerce: what moves, and who gains access? | [move a system](./how-to.md#move-a-system-to-another-team) |
+| Security, audit | Who can read the production database, and through which group? | [review access](./how-to.md#review-who-can-access-a-resource-and-why) |
+| Platform team | What is unowned, where do sources disagree, is any sync broken? | [keeping the map healthy](./how-to.md#find-resources-nobody-owns) |
+| Platform engineer | We now run GCS buckets: how do they get owners and access? | [add a new kind](./how-to.md#add-a-new-kind-of-resource-and-its-source) |
+| Integration builder, agent builder | Tell me when ownership changes; give my assistant safe context. | [react to changes](./how-to.md#react-to-changes), [give an agent context](./how-to.md#give-an-agent-context) |
+
+None of these need an access list to maintain, because access is derived
+from ownership and identity-provider groups. Nor do they need a sync job per
+consumer, because every change goes through one logged write path.
 
 The runnable version is [`demos/data-store/`](../../demos/data-store/): the full
 schema plus the ownership demo's worked graph, in a throwaway Postgres 18 pod
