@@ -78,7 +78,7 @@ drifting out of sync with the graph.
 | Pattern used here | Comparable OSS building block |
 |---|---|
 | Capability contract + provider adapter | Crossplane Composition/Claim, Terraform provider interface, Kubernetes CSI/CNI |
-| Flexible entity/relationship graph (the actual ownership-graph store) | DataHub |
+| Flexible entity/relationship graph (the actual ownership-graph store) | PostgreSQL (`jsonb` + recursive queries); DataHub and Backstage's catalog were considered, see below |
 | Policy engine over a graph | Open Policy Agent, Cedar, OpenFGA |
 | Vendor-neutral telemetry wire format | OpenTelemetry |
 | Vendor-neutral ingress/routing contract | Kubernetes Gateway API |
@@ -88,7 +88,15 @@ None of this requires inventing new tooling from scratch — it requires
 deciding, deliberately, which file is allowed to name a vendor, and making
 sure ownership lives in exactly one place.
 
-## Why DataHub, not Backstage — and why no Backstage at all
+## Why a Postgres catalog, not Backstage or DataHub
+
+Layer 3's store went through three positions: Backstage, then DataHub, then
+the current one, a **Postgres-backed catalog service** with OpenFGA beside it
+for access decisions. Its detailed design is in
+[`../service-catalog/`](../service-catalog/README.md), and its schema in
+[`../data-store/`](../data-store/README.md).
+
+### Why not Backstage
 
 An intermediate version of this design put the ownership/relationship graph
 *and* the portal on Backstage, on the strength of its 1.50 catalog
@@ -118,66 +126,80 @@ once the portal isn't the primary interface — so Layer 1 doesn't include it
 at all; a human-facing UI, if one is wanted later, is an optional,
 independently-addable thing, not a dependency of the architecture.
 
-That leaves the earlier DataHub-based design as the right one: DataHub's
-aspect model, Kafka-based ingestion, and Timeline API are stable, Apache
-2.0, and — just as importantly for an API/MCP-first platform — DataHub is
-itself API-first (GraphQL + REST), so an MCP server or CLI talks to it
-exactly as naturally as a human-facing UI would have. See
-[reference.md](./reference.md) for the concrete schemas; the short version:
+### Why not DataHub
 
-- **Aspect model**: any entity carries arbitrary typed "aspects" you define
-  yourself — `Tenant`, `BindingPolicy`, `CapabilityInstance` are each a
-  custom entity type with custom aspects, no alpha flag attached.
-- **Event-driven ingestion**: metadata change events flow through Kafka into
-  a graph store + search index, consumable by any number of independent
-  downstream services (OpenFGA sync, IAM sync controllers, scorecards)
-  without each one polling an API.
-- **Audit/version history, built in**: every aspect write emits an MCL event
-  retained via the Timeline API — no custom audit table to build, unlike
-  the Backstage-only path.
-- OpenMetadata remains the runner-up, rejected for the same two reasons as
-  before: its UI/ingestion framework sits under the source-available Collate
-  Community License rather than Apache 2.0, and its model is schema-first
-  rather than aspect-based.
+DataHub replaced Backstage in the next version of this design, for its
+stable aspect model, Kafka change-log stream and Timeline API. Working out
+the catalog in detail showed two things it does not fit
+([full reasoning](../service-catalog/explanation.md#why-postgres-and-not-datahub)):
 
-### Architecture sketch: Layer 3 built on DataHub
+1. **Kinds must be data.** A new kind of resource (GCS buckets, feature
+   flags) should be a reviewed document, not a release. DataHub's entity
+   types and relationship names are compiled in (PDL schemas, the entity
+   registry) and need a redeploy.
+2. **Access must have one opinion.** Access here is derived from ownership
+   and identity-provider groups. DataHub brings its own policy engine and
+   ownership aspect, which would have to be bypassed or kept in sync with
+   that model: two authorization opinions over the same data.
+
+What DataHub provided is reproduced in the catalog database:
+
+- **Aspect model → one generic resource table.** Every kind's properties
+  are `jsonb` validated against the kind's JSON Schema; kinds and link types
+  are rows, so adding one is a config change.
+- **Kafka change stream → the change log as an outbox.** Every write appends
+  to `catalog.change_log` in the same transaction. Consumers (OpenFGA sync,
+  IAM sync controllers, scorecards, search) read it in commit order with
+  their own offsets; a `kafka-relay` consumer publishes it to Kafka where
+  Kafka is already run.
+- **Timeline API → the same log.** Every change carries actor, diff, reason
+  and version, and is queryable as history, filtered by what the caller may
+  see.
+
+If DataHub is already running for data-catalogue purposes, it becomes an
+ingestion *source* (datasets, pipelines), not the store. OpenMetadata, the
+earlier runner-up, was rejected for the same reasons, plus its
+source-available licence.
+
+### Architecture sketch: Layer 3 on the catalog service
 
 ```
 CLI / API / MCP servers  (primary interface — no portal UI required)
-        │  reads/writes via GraphQL/REST
+        │  REST / GraphQL / agent context
         ▼
-DataHub  (the ownership/relationship graph)
-  ├─ GMS (metadata service)            — entity + aspect CRUD, GraphQL API
-  ├─ Graph store + search index        — relationship queries, full-text search
-  ├─ Timeline API                      — version/audit history, built in
-  └─ Kafka ingestion backbone          — change events from every source below
+Catalog service + PostgreSQL  (the ownership/relationship graph)
+  ├─ catalog.resource, catalog.link   — every kind and relationship, as rows
+  ├─ effective owners, flattened membership — derived in the write transaction
+  ├─ api.* views                      — reads filtered to what the caller may see
+  └─ catalog.change_log               — audit trail, history, and outbox
+        ▲
+        │  catalog.ingest (one write path, per-source observations)
+        ├─ connectors: identity provider, GitHub, Kubernetes, cloud, CI, HR, on-call
+        └─ manual overrides and kinds, from git
         │
-        ├─ existing ingestion connectors (GitHub, Kubernetes, cloud, CI)
-        └─ custom connectors for anything DataHub doesn't cover yet
-        │
-        ▼
-OpenFGA  (relation-based access decisions)
-  — evaluates access by walking the same entity IDs DataHub holds;
-    DataHub owns "what exists and how it relates," OpenFGA owns
-    "who may do what to it" — kept as two systems on purpose, not merged,
-    so the access-control engine stays swappable independent of the catalog
+        ▼  openfga-sync consumer (the only writer of tuples)
+OpenFGA  (relation-based access decisions for every other service)
+  — holds a projection of the graph, never its own copy of "what exists";
+    the catalog owns "what exists, who owns it", OpenFGA answers
+    "who may do what to it" — two evaluators of one model, kept in
+    agreement by a drift check in CI
         │
         ▼
 Sync controllers → vendor-native IAM (AWS IAM, GitHub Teams, Datadog RBAC, Okta groups)
   — generated projections, reconciled from OpenFGA's decisions, never hand-edited
 ```
 
-What this buys, concretely: moving ownership becomes "update the `owner`
-aspect on the `Component` entity in DataHub" — one write, one place — and
-every downstream RBAC/IAM projection reconciles from that automatically, the
-same guarantee the original design called for, with audit history included
-rather than hand-built.
+What this buys, concretely: moving ownership becomes one write of the
+`owner` link on the system or component. In the same transaction the
+catalog recomputes effective owners for everything that inherits from it and
+logs the change; OpenFGA and every downstream RBAC/IAM projection reconcile
+from that log. One write, one place, with audit history included rather than
+hand-built.
 
-What still has to be built, because nothing OSS does it generically: a
-**no-code blueprint/entity-type editor UI** (Port's actual product surface
-— DataHub's aspects are defined via code/schema today, not a point-and-click
-form; lower priority now that the portal isn't the primary interface
-anyway), **self-service actions** (forms/CLI commands that trigger
-workflows — wire to Argo Workflows/GitHub Actions rather than invent a
-runner), and **scorecards** (OPA/Rego can express the scoring rules; the
-aggregation/reporting layer is custom).
+What still has to be built, because nothing OSS does it generically:
+**self-service actions** (forms/CLI commands that trigger workflows — wire
+to Argo Workflows/GitHub Actions rather than invent a runner; OpenFGA's
+`can_run_action` already decides who may run them), **scorecards** (CEL or
+JQ rules evaluated by a change-log consumer; the catalog stores the
+results), and a **kind editor UI** if anyone needs one (kinds are reviewed
+documents in git, so it is optional).

@@ -745,7 +745,7 @@ let prevSig = [];
 const LAYERS = [
   { n: 1, name: "Developer Interface", stands: "CLI / API / MCP server", file: PATHS.request, tab: "request" },
   { n: 2, name: "Capability Contract", stands: "KubeVela ComponentDefinition (KCL schema)", file: PATHS.contract, tab: "contract" },
-  { n: 3, name: "Policy & Ownership Graph", stands: "DataHub + OpenFGA", file: "catalog/*.yaml", tab: "catalog" },
+  { n: 3, name: "Policy & Ownership Graph", stands: "Postgres catalog + OpenFGA", file: "catalog/*.yaml", tab: "catalog" },
   { n: 4, name: "Binding Policy", stands: "the one git file allowed to name a vendor", file: PATHS.bindings, tab: "bindings", vendor: true },
   { n: 5, name: "Provider Adapter", stands: "Crossplane Composition Function", file: "layers/adapters.py", tab: "output", vendor: true },
   { n: 6, name: "Concrete Vendor", stands: "vendor API, simulated", file: "", tab: "output", vendor: true },
