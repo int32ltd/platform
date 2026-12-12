@@ -243,8 +243,9 @@ What DataHub provided — aspect model, change-log stream, timeline/audit — is
 reproduced here by the change log table and bus. OpenFGA stays exactly as the
 earlier design specified. If DataHub is already running for data-catalogue
 purposes, it becomes an ingestion *source* (datasets, pipelines) rather than
-the store. The platform-abstraction docs should be updated to reflect this
-once the decision is confirmed (see [Decisions and open questions](#decisions-and-open-questions)).
+the store. The decision is confirmed, and the
+[platform-abstraction docs](../platform-abstraction/explanation.md#why-a-postgres-catalog-not-backstage-or-datahub)
+describe Layer 3 this way.
 
 ## Decisions and open questions
 
@@ -261,7 +262,8 @@ Decided in this document:
 - Two evaluators, one model: the SQL rule is authoritative for the catalog's
   own queries, OpenFGA for every other service; a drift check in CI proves
   they agree.
-- Postgres-backed catalog service rather than DataHub as the store.
+- Postgres-backed catalog service rather than DataHub as the store; the
+  platform-abstraction docs are updated to match.
 
 Open, needing a decision from the platform owners:
 
@@ -283,7 +285,3 @@ Open, needing a decision from the platform owners:
    known.
 4. **Message bus.** Kafka if already operated; otherwise the Postgres outbox
    pattern is sufficient at the stated scale.
-5. **Confirm the DataHub change** and update
-   [`../platform-abstraction/explanation.md`](../platform-abstraction/explanation.md)
-   and `reference.md` accordingly. Until then the two documents disagree on
-   the Layer 3 store, and this one is the newer position.

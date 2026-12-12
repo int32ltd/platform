@@ -14,7 +14,7 @@ each layer maps onto an existing OSS project and DSL:
 | 1. Developer Interface | CLI / API / MCP servers (primary) — no portal UI required | — | HTTPS (API/MCP) + Kubernetes API (`kubectl`-compatible) |
 | 2. Capability Contract — provisioning-time | KubeVela (OAM): `ComponentDefinition` / `TraitDefinition` / `WorkflowStepDefinition` | KCL (or CUE) | Kubernetes CRD, served by the API server |
 | 2. Capability Contract — runtime-callable | wasmCloud capabilities | WIT (WebAssembly Interface Types) | wRPC (over NATS, TCP, or QUIC) |
-| 3. Policy & Ownership Graph | DataHub (graph) + OpenFGA (access decisions) | DataHub aspects (Pegasus PDL schemas) / OpenFGA authorization model (`.fga`) | DataHub: REST + GraphQL (GMS) + Kafka (MCL events) · OpenFGA: gRPC (`Check`/`Write`), REST proxy available |
+| 3. Policy & Ownership Graph | Catalog service on PostgreSQL (graph) + OpenFGA (access decisions) | Kind documents (JSON Schema properties + typed links) / OpenFGA authorization model (`.fga`) | Catalog: REST + GraphQL, change log read as an outbox (optionally relayed to Kafka) · OpenFGA: gRPC (`Check`/`Write`), REST proxy available |
 | 4. Provider Adapter — infra/data/secrets/network | Crossplane Providers + Composition Functions | KCL or CUE (composition function body) | Kubernetes controller reconcile loop (watch/apply against the API server) |
 | 4. Provider Adapter — CI/CD pipeline logic | Dagger | Go / Python / TypeScript / CUE / shell (Dagger SDKs) | Dagger Engine GraphQL API (session-local), triggered by each CI runner's native webhook |
 | 4. Provider Adapter — runtime-callable capabilities | wasmCloud capability providers | any language, implementing a WIT world | wRPC |
@@ -199,62 +199,79 @@ GitHub teams, Datadog RBAC roles, Okta groups) are **generated** from this
 graph by sync controllers and are never a source of truth — direct edits to
 them are overwritten on the next reconciliation pass.
 
-#### Reference implementation: DataHub (graph) + OpenFGA (access decisions)
+#### Reference implementation: catalog on PostgreSQL (graph) + OpenFGA (access decisions)
 
-**DataHub side — entities as urns, custom fields as aspects:**
+The full specification is the
+[service catalog reference](../service-catalog/reference.md) and the
+[data store reference](../data-store/reference.md); this is the summary.
 
+**Catalog side — kinds as documents, resources and links as rows:**
+
+```yaml
+kind: kind
+identifier: component
+schema:
+  properties:
+    tier: { type: string, enum: [tier-1, tier-2, tier-3] }
+links:
+  owner:  { target: team,   many: false, ownership: grants }
+  system: { target: system, many: false, ownership: inherits }
+visibility: owner
 ```
-urn:li:component:checkout-service
-  aspect ownershipV2:        { owners: ["urn:li:team:team-checkout"] }
-  aspect capabilityBindings: { bindings: ["urn:li:capabilityinstance:..."] }
-
-urn:li:team:team-checkout
-  aspect roles: { roles: ["urn:li:role:service-owner"] }
 ```
-`Component`, `Team`, `Role`, `BindingPolicy`, `Tenant`, and
-`CapabilityInstance` are each registered as DataHub custom entity types; the
-fields in the YAML schemas above become custom aspects on them. **Protocol:**
-writes go through the GMS REST/GraphQL API — the same API an MCP server or
-CLI calls directly, no portal in between; ingestion sources (GitHub,
-Kubernetes, cloud providers, CI) push into the same API, and every write
-emits a Metadata Change Log (MCL) event onto a Kafka topic
-(`MetadataChangeLog_v1`).
+catalog.resource  component/checkout-service   properties: {"tier": "tier-1"}
+catalog.link      component/checkout-service --system--> system/checkout
+catalog.link      system/checkout            --owner-->  team/payments
+                  → effective owners of component/checkout-service: [team/payments]
+```
+`Component`, `Team`, `BindingPolicy`, `Tenant`, `CapabilityInstance` and any
+later kind are rows in `catalog.kind`, not code; adding one is a reviewed
+document. **Protocol:** connectors and manual edits write through one
+function, `catalog.ingest`, which records each source's observations
+separately, derives the merged view and effective owners in the same
+transaction, and appends to `catalog.change_log`. Reads go through the
+catalog's REST/GraphQL API — the same API an MCP server or CLI calls
+directly, no portal in between — over `api.*` views filtered to what the
+caller may see.
 
-**Audit log, provided by DataHub, not built separately:** every aspect
-create/update/removal is that same MCL event, retained as queryable version
-history via the Timeline API — including for custom entity types like
-`Component`. There is no separate audit-log component to run.
+**Audit log, provided by the change log, not built separately:** every
+create, update, owner change and deletion is one append-only
+`catalog.change_log` row with actor, diff, reason and version. The same rows
+are the history users query and the outbox consumers read; there is no
+separate audit component to run.
 
 **OpenFGA side — the same entities, expressed as relation tuples:**
 
 ```
-# authorization model (simplified)
-type component
-  relations
-    define owner: [team]
-    define can_configure: owner
-
+# authorization model (excerpt; full model in demos/data-store/fga/model.fga)
 type team
   relations
-    define member: [user]
-    define has_role: [role]
+    define backed_by: [identity_group]
+    define member: member from backed_by
 
-type role
+type resource
   relations
-    define grants: [capability#verb]
+    define kind: [kind]
+    define owner: [team]
+    define owner_member: member from owner
+    define can_edit: owner_member or editor from kind or admin from kind
+    define can_run_action: owner_member or admin from kind
 ```
 ```
-# tuples (written whenever the Backstage entity above changes)
-component:checkout-service#owner@team:team-checkout
-team:team-checkout#has_role@role:service-owner
+# tuples (written by openfga-sync whenever the catalog's graph changes)
+resource:component/checkout-service#owner@team:payments
+team:payments#backed_by@identity_group:payments-engineers
 ```
 OpenFGA never stores its own copy of "what exists" — only relation tuples
-keyed by the same urns/ids DataHub holds. **Protocol:** a sync job
-*consumes* the `MetadataChangeLog_v1` Kafka topic and *calls* OpenFGA's
-`Write` gRPC RPC to rewrite the affected tuples; access checks elsewhere in
-the platform call OpenFGA's `Check` gRPC RPC (synchronous, low-latency —
-this is the call an admission webhook or an MCP tool call makes, not
-something that goes through Kafka).
+keyed by the catalog's resource refs, projected from the graph by the view
+`authz.fga_tuples`. **Protocol:** the `openfga-sync` consumer *polls* the
+change log (`catalog.poll_changes`, woken by `LISTEN catalog_changes`) and
+*calls* OpenFGA's `Write` gRPC RPC with the difference; a periodic full
+reconcile repairs anything it missed. Access checks elsewhere in the
+platform call OpenFGA's `Check` gRPC RPC (synchronous, low-latency — this is
+the call an admission webhook or an MCP tool call makes). The catalog's own
+reads use the equivalent SQL rule, and a drift check in CI proves the two
+agree.
 
 ## Protocol map between every layer boundary
 
@@ -267,8 +284,8 @@ contract" only holds if the boundaries themselves are well-defined:
 | Capability Contract → Policy & Ownership Graph | Admission webhook calls OpenFGA `Check` (gRPC) before the Application is admitted | Sync |
 | Capability Contract → Provider Adapter | KubeVela/Crossplane controller reconcile loop reads the Binding Policy (Kubernetes API watch) to pick which Composition/adapter to invoke | Async (continuous reconciliation) |
 | Provider Adapter → Concrete Vendor | Each adapter's own vendor SDK/API call (Crossplane Provider → vendor REST/gRPC API; Dagger → CI runner's native API; wasmCloud provider → vendor SDK over wRPC from the component) | Varies per vendor — intentionally not abstracted here |
-| Any ingestion source → Policy & Ownership Graph | Push or poll into DataHub's GMS REST/GraphQL ingestion API | Async |
-| Policy & Ownership Graph (DataHub) → Policy & Ownership Graph (OpenFGA) | Kafka topic `MetadataChangeLog_v1` consumed by the sync job, which calls OpenFGA `Write` (gRPC) | Async, at-least-once |
+| Any ingestion source → Policy & Ownership Graph | Connector pushes observations through the catalog's ingestion API (`catalog.ingest`), by webhook or periodic full sync | Async |
+| Policy & Ownership Graph (catalog) → Policy & Ownership Graph (OpenFGA) | `openfga-sync` consumer reads `catalog.change_log` as an outbox (`poll_changes`/`ack_changes`), then calls OpenFGA `Write` (gRPC) | Async, at-least-once |
 | Policy & Ownership Graph (OpenFGA) → Provider Adapter / sync controllers | IAM sync controllers call OpenFGA `Check`/`Expand` (gRPC) to decide what to reconcile into each vendor's native IAM, then call that vendor's own IAM API | Async (reconcile loop), with the OpenFGA call itself synchronous |
 | CI/CD trigger (vendor-specific) → Provider Adapter (Dagger) | GitHub Actions/Jenkins/Argo Workflows native webhook invokes `dagger call <function>` against the Dagger Engine's local GraphQL API | Sync within the pipeline run |
 | Application component → runtime-callable capability | wRPC call against the WIT interface, routed by wasmCloud's link definition to whichever capability provider is linked | Sync |
@@ -285,7 +302,7 @@ contract" only holds if the boundaries themselves are well-defined:
 | Secret Store | get/set secret, rotate — via WIT/wasmCloud (runtime-callable) | Vault, AWS Secrets Manager, GCP Secret Manager |
 | Ingress / DNS / Certificate Manager | route, certificate, record | NGINX/Istio Gateway API, Route53/CloudDNS |
 | Identity Provider | authenticate, group membership | Okta, Entra ID, Google Workspace |
-| Software catalog / ownership graph | entity + aspect CRUD, relations, search | DataHub (chosen), OpenMetadata, Backstage catalog |
+| Software catalog / ownership graph | entity CRUD, relations, search, change stream | Catalog service on PostgreSQL (chosen), DataHub, OpenMetadata, Backstage catalog |
 | Policy engine | evaluate(principal, action, resource) | OpenFGA (chosen), OPA, Cedar |
 
 ## File layout convention
@@ -297,10 +314,10 @@ adapters/<capability>/<provider>/   # Crossplane Composition Function (KCL/CUE) 
 bindings/<capability>.yaml
 catalog/components/<name>.yaml
 catalog/teams/<name>.yaml
-datahub/entities/<entity-type>.yaml       # custom entity type + aspect registrations
-datahub/ingestion/<source>-recipe.yaml    # DataHub ingestion source configs
+catalog/kinds/<kind>.yaml                  # kind documents: JSON Schema properties + typed links
+catalog/sources/<source>.yaml              # source mappings: which kinds/properties a connector writes
 openfga/model.fga                          # authorization model (types/relations)
-openfga/sync/                              # Kafka consumer rewriting tuples from DataHub events
+openfga/sync/                              # change-log consumer rewriting tuples from catalog changes
 dagger/                                    # Dagger SDK pipeline modules, one per CI/CD capability
 ```
 All of the above are git-versioned; reconciliation runs on merge to main.

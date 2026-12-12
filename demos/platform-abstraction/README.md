@@ -55,7 +55,7 @@ python3 platform.py transfer-ownership --component checkout-service --new-team t
 |---|---|---|
 | `platform.py` | 1. Developer Interface | CLI / API / MCP server |
 | `contracts/observability.yaml` | 2. Capability Contract | KubeVela `ComponentDefinition` (KCL schema) |
-| `catalog/components.yaml`, `catalog/teams.yaml` | 3. Policy & Ownership Graph | DataHub (entities/aspects) + OpenFGA (access decisions) |
+| `catalog/components.yaml`, `catalog/teams.yaml` | 3. Policy & Ownership Graph | Catalog service on PostgreSQL (resources/links) + OpenFGA (access decisions) |
 | `bindings/observability.yaml` | 4. Binding Policy | the one git file allowed to name a vendor |
 | `layers/adapters.py` | 4/6. Provider Adapter + Concrete Vendor | Crossplane Composition Function / vendor SDK call |
 | `requests/checkout-latency.yaml` | developer input | a golden-path template's output |
