@@ -10,6 +10,7 @@ worked out.
 
 Contents:
 
+- [The model in seven ideas](#the-model-in-seven-ideas)
 - [What the store has to do](#what-the-store-has-to-do)
 - [One generic resource table, not a table per kind](#one-generic-resource-table-not-a-table-per-kind)
 - [Observations and the merge are stored separately](#observations-and-the-merge-are-stored-separately)
@@ -29,6 +30,154 @@ Contents:
 - [Decisions and open questions](#decisions-and-open-questions)
 
 ---
+
+## The model in seven ideas
+
+The rest of this document is about mechanisms. This section covers the ideas
+underneath them, and what each one changes for the people using the
+catalog. Each ends with where the mechanism is explained, and a
+[how-to](./how-to.md) that puts the idea to work.
+
+### 1. Everything is a resource, every relationship is a link
+
+A service, a queue, a team, a person, an identity group, a kind definition,
+a source and the platform itself are all rows in one table. "Depends on",
+"runs as part of", "owned by", "is a member of" and "administers" are all
+rows in another.
+
+**In practice:** there is one way to ask questions. "What breaks if
+cart-service fails?", "what does Payments own?" and "who administers the
+platform?" are all walks over the same two tables, with the same filter
+and the same history. A new kind of thing (GCS buckets, feature flags, ML
+models) is a document in git, not a schema migration or a new service.
+
+**Mechanism:** [one generic resource table](#one-generic-resource-table-not-a-table-per-kind),
+[people and grants are resources and links](#people-and-grants-are-resources-and-links).
+**How-to:** [find what an outage will take down](./how-to.md#find-what-an-outage-will-take-down),
+[add a new kind](./how-to.md#add-a-new-kind-of-resource-and-its-source).
+
+### 2. Facts are kept as sources said them; the catalog's view is derived
+
+The catalog never owns the truth about a repository, a group or a queue.
+GitHub, Entra ID and AWS do. It keeps what each source last said,
+separately, and derives the view people see from those statements by
+explicit rules: one source is authoritative for each property, and a manual
+override beats an automated assertion for single-valued links.
+
+**In practice:**
+- A wrong value has a clear fix location. The store tells you which source
+  owns it, and refuses an edit that the next sync would overwrite.
+- Disagreements between sources are a report, not silent data loss.
+- Overrides undo cleanly. Remove a manual owner, and the source's value
+  applies again, with no record of "what it was before" to keep.
+- Removing a source removes exactly what it said.
+
+**Mechanism:** [observations and the merge are stored separately](#observations-and-the-merge-are-stored-separately),
+[links: one row per edge per source](#links-one-row-per-edge-per-source).
+**How-to:** [correct a wrong fact](./how-to.md#correct-a-wrong-fact),
+[find where sources disagree](./how-to.md#find-where-sources-disagree),
+[hand a service over temporarily](./how-to.md#hand-a-service-over-temporarily-then-give-it-back).
+
+### 3. Ownership is declared in few places and inherited
+
+Teams declare ownership where they already work: a component's catalog
+file names its team, a system names its team. Everything else (workloads,
+queues, databases, repositories, action runs) carries a pointer to its
+component, as a tag or label, and inherits from it. An explicit owner beats
+an inherited one.
+
+**In practice:**
+- Tagging a queue with its component is all the ownership work it ever
+  needs.
+- A transfer or a reorg is one link change, and everything below follows.
+- A component that names its own owner stays put when its system moves.
+- "Unowned" is a state you can query, so ownership gaps can be measured and
+  closed.
+
+**Mechanism:** [ownership is materialised, synchronously](#ownership-is-materialised-synchronously).
+**How-to:** [find who to page](./how-to.md#find-who-to-page-for-a-resource),
+[move a system to another team](./how-to.md#move-a-system-to-another-team),
+[find resources nobody owns](./how-to.md#find-resources-nobody-owns).
+
+### 4. Access is derived, never granted per resource
+
+Who may see or change a resource follows from three facts: what owns it,
+which identity groups back that team, and who is in those groups. The
+store keeps no access list on any resource. The few grants that are not
+about ownership (platform admins, auditors, kind-wide editors) are links
+too, and changing them needs the same privilege as transferring ownership.
+
+**In practice:**
+- There are no access tickets for catalog resources. Joining a team's group
+  in the identity provider is joining the team.
+- Offboarding is removal from a group. Access ends when the next sync
+  commits.
+- An access review is a review of group membership plus one short list of
+  grants, because there is nothing else to review.
+- Ownership mistakes are also access mistakes, so they get fixed quickly.
+
+**Mechanism:** [membership is flattened, but only as a projection](#membership-is-flattened-but-only-as-a-projection),
+[visibility lives in one view](#visibility-lives-in-one-view-not-in-row-level-security),
+[two evaluators, one model](#two-evaluators-one-model).
+**How-to:** [give someone access, or take it away](./how-to.md#give-someone-access-or-take-it-away),
+[review who can access a resource](./how-to.md#review-who-can-access-a-resource-and-why).
+
+### 5. Derived state is computed when facts change, not when they are read
+
+Owners, flattened membership and the merged properties are computed inside
+the transaction that changes the facts they depend on, and stored. Reads
+only look them up.
+
+**In practice:**
+- A filtered read costs about the same as an unfiltered one, so dashboards,
+  search and agents can hit the catalog freely instead of the source
+  systems.
+- There is no window in which a transferred service is still visible to
+  its old team.
+- The cost lands on rare writes. A large reorg is one bigger transaction,
+  not a slower catalog.
+
+**Mechanism:** [ownership is materialised, synchronously](#ownership-is-materialised-synchronously),
+[writes go through functions](#writes-go-through-functions).
+**How-to:** [list what a team owns, and what it costs](./how-to.md#list-what-a-team-owns-and-what-it-costs).
+
+### 6. Every write is an event, and the log is the integration point
+
+Every change, from a connector, a person or the platform's own
+configuration, goes through one write path. That path appends to one log,
+recording the actor, the diff, the reason and the effects (an ownership
+change caused by a link change is its own entry, in the same transaction).
+
+**In practice:**
+- "Who changed this, when and why?" always has an answer, including for
+  schema and access changes.
+- Anything that should react to the catalog is a consumer of the log, with
+  its own offset: the OpenFGA sync, scorecards, search, a Slack
+  notification, a CMDB export. None of them polls the tables or needs its
+  own copy of the rules.
+- Users see the same history, filtered and redacted to what they may see.
+
+**Mechanism:** [the change log is the outbox](#the-change-log-is-the-outbox).
+**How-to:** [find who changed something](./how-to.md#find-who-changed-something-and-why),
+[react to changes](./how-to.md#react-to-changes).
+
+### 7. Absence is evidence, not proof
+
+A source failing to mention something is weaker evidence than a source
+reporting it. A resource disappears only when every source that knew it
+has stopped seeing it for a while. A sync that suddenly sees far fewer
+resources is held for a human instead of acted on.
+
+**In practice:**
+- An expired token or a revoked IAM permission produces an alert, not an
+  empty catalog.
+- A service GitHub forgot about but PagerDuty still pages for stays
+  visible.
+- A deletion that was a mistake is undone by the next sync that sees the
+  resource, with its history intact.
+
+**Mechanism:** [deletion is slow on purpose](#deletion-is-slow-on-purpose).
+**How-to:** [check that sources are fresh and syncs are not held](./how-to.md#check-that-sources-are-fresh-and-syncs-are-not-held).
 
 ## What the store has to do
 

@@ -1,9 +1,7 @@
 # Data store tutorial
 
 In this tutorial you load the catalog's PostgreSQL store into the local environment's shared
-PostgreSQL, load
-the worked example from the
-[ownership demo](../../demos/service-catalog-ownership/), and use plain SQL to
+PostgreSQL, load the worked example from the [ownership demo](../../demos/service-catalog-ownership/), and use plain SQL to
 watch ownership, access and history follow the graph. It takes about twenty
 minutes. You need `kubectl`, `python3` and the local kind environment (`localenv`), whose
 shared PostgreSQL holds the demo database.
@@ -396,6 +394,9 @@ When you are done, `./demo.sh down` removes the workloads. The database stays;
 
 ## Where next
 
+- [how-to.md](./how-to.md) has recipes for the jobs people do with the store:
+  paging an owner, sizing an outage, handing a service over, reviewing
+  access, adding a kind, building a consumer.
 - [reference.md](./reference.md) lists every table, function and view you just used.
 - [explanation.md](./explanation.md) covers why there is one resource table,
   why visibility is a view and not row-level security, and why ownership is

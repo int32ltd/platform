@@ -45,7 +45,10 @@ Secret. CI uses that mode.
 
 The walkthrough changes data, so run it on a fresh database. `./demo.sh up`
 always starts from the seed. The [tutorial](../../docs/data-store/tutorial.md)
-covers the same steps with commentary.
+covers the same steps with commentary. The
+[how-to guides](../../docs/data-store/how-to.md) cover the practical jobs:
+paging an owner, sizing an outage, reorgs, access reviews, adding a kind,
+and building a change consumer.
 
 ## Files
 
