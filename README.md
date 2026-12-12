@@ -20,6 +20,10 @@ access in every tool by hand.
 | [`docs/data-store/`](./docs/data-store/) | The PostgreSQL database behind the service catalog: tables, ownership and membership derivation, the permission-filtered read surface, the change log and outbox. |
 | [`demos/`](./demos/) | Runnable models of the designs, one folder per demo. See the [demos index](./demos/README.md). |
 
+The service catalog's implementation (Rust API server, client and feeder SDK)
+lives in its own repository, [int32ltd/catalog](https://github.com/int32ltd/catalog).
+This repository stays the design and its demos.
+
 ## Quick start
 
 The fastest way in is the [tutorial](./docs/platform-abstraction/tutorial.md),

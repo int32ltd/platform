@@ -7,7 +7,7 @@ document answers one kind of question:
 |---|---|---|---|---|
 | [**Platform abstraction**](./platform-abstraction/) | [tutorial.md](./platform-abstraction/tutorial.md) | [how-to-guides.md](./platform-abstraction/how-to-guides.md) | [reference.md](./platform-abstraction/reference.md) | [explanation.md](./platform-abstraction/explanation.md) |
 | [**Service catalog**](./service-catalog/) | the [ownership demo](../demos/service-catalog-ownership/) | — | [reference.md](./service-catalog/reference.md) | [explanation.md](./service-catalog/explanation.md) |
-| [**Data store**](./data-store/) | [tutorial.md](./data-store/tutorial.md) | — | [reference.md](./data-store/reference.md) | [explanation.md](./data-store/explanation.md) |
+| [**Data store**](./data-store/) | [tutorial.md](./data-store/tutorial.md) | [how-to.md](./data-store/how-to.md) | [reference.md](./data-store/reference.md) | [explanation.md](./data-store/explanation.md) |
 
 **Platform abstraction** is the overall design: how every capability is
 exposed through a vendor-neutral contract, with a binding policy choosing the
@@ -21,6 +21,9 @@ and the query surface for agents.
 derivations, the permission-filtered read surface and the change log.
 
 Runnable demos live in [`../demos/`](../demos/), not here. Docs link to them.
+The catalog service's code (API server, client, feeder SDK) is in
+[int32ltd/catalog](https://github.com/int32ltd/catalog), which builds on the
+service catalog and data store designs.
 
 ## Conventions
 
