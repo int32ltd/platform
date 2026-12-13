@@ -53,12 +53,15 @@ Response headers on UI files:
 ```
 Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval';
   style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none';
-  base-uri 'none'; form-action 'self'
+  base-uri 'none'
 Cache-Control: no-cache                    # index.html
 Cache-Control: public, max-age=31536000, immutable    # /assets/*, content-hashed names
 X-Content-Type-Options: nosniff
 Referrer-Policy: same-origin
 ```
+
+No `form-action`: browsers apply it to the redirect that follows a form
+too, and signing out is a form whose answer redirects to ZITADEL.
 
 `'wasm-unsafe-eval'` is the narrow permission browsers need to compile
 WebAssembly. No inline script and no third-party origin is allowed.
