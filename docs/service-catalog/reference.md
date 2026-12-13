@@ -332,6 +332,97 @@ A source is a connector plus a mapping. Expected first-wave sources:
 | Portfolio / product tool (where one exists) | `system` properties and its `owner` link | periodic full |
 | Manual / git | kinds, actions, scorecards, source mappings, ownership overrides — *not* team or system records ([Where team and system come from](./explanation.md#where-team-and-system-come-from)) | git push (reconciled on merge) |
 
+### Feeder modes
+
+A feeder is the running process behind a source. It learns about changes in
+one or more of four ways, and most sources combine a fast one with a full
+scan as the safety net:
+
+| Mode | How changes arrive | Examples | Cursor | Run |
+|---|---|---|---|---|
+| **Full scan** | the feeder lists everything, on a schedule | every source that can list; HR, portfolio tools | none | `full`: mark-and-sweep, drop guard |
+| **Incremental pull** | the feeder asks "what changed since X" | Entra ID delta query, ZITADEL events API, CloudTrail lookup, LDAP diff | the source's delta token or sequence | `delta`, or none |
+| **Push** | the source calls the feeder (webhook) | GitHub, Argo CD, PagerDuty, Okta event hooks | none: the source owns delivery | none |
+| **Watch** | the feeder holds a stream open | Kubernetes watch, LDAP persistent search | the stream's position (`resourceVersion`) | none; a lost position (`410 Gone`) becomes a full scan |
+
+Rules every feeder follows, whatever the mode:
+
+1. **An event is a hint; the write is current state.** A webhook or change
+   record says *that* something changed. When it carries less than the full
+   object, or its order relative to other events is unknown, the feeder reads
+   the object's current state from the source and observes that. A
+   deletion is a retraction only once the source confirms the object is gone
+   (a read that returns not found).
+2. **Every observation and retraction carries `observedAt`**: the time the
+   feeder read that state, or the source's own modification time when it
+   has one. Per resource and source, the catalog keeps the latest
+   `observedAt` it applied, and ignores an observation or retraction that is
+   older. Two consequences:
+   - A late or redelivered event can't overwrite newer state, and a full
+     scan that read an object *before* a webhook updated it can't undo the
+     webhook.
+   - A retraction followed by a re-creation, or the reverse, settles on
+     whichever the source saw last.
+
+   An ignored observation still counts as seen by its run, so mark-and-sweep
+   is unaffected.
+3. **Writes are idempotent.** Redelivered webhooks, retried batches and
+   overlapping scan and event writes need no deduplication.
+4. **Sources that can list are scanned in full** at least as often as the
+   source's `fullScanInterval` (default daily, hourly for identity
+   providers; see [Group membership freshness](#group-membership-freshness)). Event delivery is never assumed to be
+   complete. Kinds whose resources are historical records rather than
+   current state (`deployment`, `pipeline_run`, `incident`) have no full
+   scan and never go stale.
+
+#### Cursors
+
+The catalog stores incremental-pull and watch positions, per source and
+stream: `source_cursor(source, stream, value, updatedAt)`.
+
+- A batch may carry a cursor update. It commits in the same transaction as
+  the batch, so the stored position is never ahead of what was written. A
+  feeder that crashes resumes from the last committed batch and rewrites at
+  most one batch.
+- Feeders read their cursors at start-up and keep no local state, so they run
+  as plain Deployments with no volume.
+- A cursor the source no longer accepts (an expired delta token, `410 Gone`)
+  is cleared and the feeder starts a full scan, which re-establishes it.
+
+#### Runs
+
+- At most one `full` run per source is `running`. Starting another returns
+  `ALREADY_EXISTS`, so feeder replicas need no leader election: whichever
+  replica's schedule fires first runs the scan.
+- A run with no batch for `runIdleTimeout` (default 1 hour) is failed by the
+  sweep, which releases the source for the next scan. This also cleans up
+  runs left running by a crashed feeder.
+- A finished full run records `resourcesChanged`: how many observations
+  changed something. A healthy push or watch source keeps it near zero,
+  because the events already delivered those changes. A high count means
+  events are being lost, and is alerted on.
+
+#### Webhook receivers
+
+- The feeder verifies the source's signature (for example GitHub's
+  `X-Hub-Signature-256` HMAC) over the raw body, before parsing it. Unsigned
+  or wrongly signed requests get `401` and are counted.
+- The feeder replies `2xx` only after the write commits. If the catalog is
+  unavailable, it replies `503`. A source that redelivers then retries, and
+  for one that doesn't (GitHub does not redeliver on its own), the next
+  scan closes the gap.
+- Receivers run with at least two replicas behind the gateway, at
+  `https://<gateway>/feeders/<source>/webhook`. Scans and watches run in the
+  same process: one Deployment per source instance.
+
+#### Freshness
+
+Each source reports, per mode, when it last wrote successfully: the last
+completed full run, each cursor's `updatedAt`, and the last accepted webhook.
+The source's `freshnessSlo` applies to its fastest mode. A push source that is
+quiet is not necessarily broken, so for push sources the alert is on
+`resourcesChanged` from full scans, not on silence.
+
 ### Source mapping
 
 Each source has a declarative mapping from source payload to resources. The
@@ -392,7 +483,8 @@ to. That label is what makes ownership inheritance ([Ownership resolution](#owne
 
 ### Deletion and reconciliation
 
-- Event-driven sources mark deletions explicitly.
+- Event-driven sources mark deletions explicitly: a retraction, after the
+  source confirms the object is gone ([Feeder modes](#feeder-modes)).
 - Full-sync sources use mark-and-sweep: resources not seen in a completed full
   run are marked `stale` by that source; when no source has seen a resource for
   the kind's `staleAfter` window it is soft-deleted (tombstoned, hidden
