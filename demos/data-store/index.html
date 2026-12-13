@@ -412,7 +412,9 @@
         { "name": "mapping", "type": "jsonb", "origin": "config", "by": "define_source, from git", "note": "payload → resource mapping, run by the connector; stored here so it is data" },
         { "name": "writes_kinds", "type": "text[]", "origin": "config", "by": "define_source, from git", "note": "kinds this source may create or update; * for all" },
         { "name": "full_sync_drop_threshold", "type": "numeric", "origin": "config", "by": "define_source, from git", "note": "default 0.20: a full run seeing 20% fewer resources is held" },
-        { "name": "freshness_slo", "type": "interval", "origin": "config", "by": "define_source, from git", "note": "e.g. the identity provider's membership SLO" }
+        { "name": "freshness_slo", "type": "interval", "origin": "config", "by": "define_source, from git", "note": "e.g. the identity provider's membership SLO" },
+        { "name": "full_scan_interval", "type": "interval", "origin": "config", "by": "define_source, from git (fullScanInterval)", "note": "how often the feeder scans in full; null for sources that can't list" },
+        { "name": "run_idle_timeout", "type": "interval", "origin": "config", "by": "define_source, from git (runIdleTimeout)", "note": "default 1 hour: a run with no batch for this long is failed" }
       ],
       "indexes": ["primary key (id)"],
       "rules": [
@@ -420,7 +422,24 @@
         "<code>manual</code> is special twice: it owns unclaimed properties, and its assertion wins a single-valued link."
       ],
       "writtenBy": ["catalog.define_source"],
-      "readBy": ["catalog.ingest", "catalog.finish_run"]
+      "readBy": ["catalog.ingest", "catalog.finish_run", "catalog.fail_idle_runs"]
+    },
+    {
+      "id": "catalog.source_cursor", "kind": "table", "col": 0, "file": "0009_feeder_modes.sql",
+      "purpose": "Where each of a source's change streams is up to: a delta token, a watch's resourceVersion, an event sequence number.",
+      "columns": [
+        { "name": "source_id", "type": "text", "origin": "external", "by": "the calling source", "key": "PK", "fk": "catalog.source" },
+        { "name": "stream", "type": "text", "origin": "external", "by": "the feeder", "key": "PK", "note": "e.g. users, deployments/prod-eu" },
+        { "name": "value", "type": "text", "origin": "external", "by": "the feeder, from the source", "note": "opaque to the catalog" },
+        { "name": "updated_at", "type": "timestamp with time zone", "origin": "generated", "by": "set_cursor" }
+      ],
+      "indexes": ["primary key (source_id, stream)"],
+      "rules": [
+        "Kept by the catalog, not the feeder, and written in the same transaction as the batch it covers: the stored position is never ahead of what was written, and feeders run with no state of their own.",
+        "Cleared when the source stops accepting it; the next full scan re-establishes it."
+      ],
+      "writtenBy": ["catalog.set_cursor"],
+      "readBy": ["catalog.source_cursors"]
     },
     {
       "id": "catalog.ingestion_run", "kind": "table", "col": 0, "file": "0002_schema.sql",
@@ -434,14 +453,17 @@
         { "name": "finished_at", "type": "timestamp with time zone", "origin": "generated", "by": "finish_run" },
         { "name": "resources_seen", "type": "integer", "origin": "generated", "by": "ingest counts each resource once" },
         { "name": "baseline", "type": "integer", "origin": "generated", "by": "start_run, from the last completed full run", "note": "resources_seen of the last completed full run" },
-        { "name": "note", "type": "text", "origin": "generated", "by": "finish_run / release_run", "note": "outcome, e.g. why it was held" }
+        { "name": "note", "type": "text", "origin": "generated", "by": "finish_run / release_run", "note": "outcome, e.g. why it was held" },
+        { "name": "last_activity_at", "type": "timestamp with time zone", "origin": "generated", "by": "claim_run, on every batch" },
+        { "name": "resources_changed", "type": "integer", "origin": "generated", "by": "ingest counts observations that changed something", "note": "near zero on a full scan: the source's events delivered everything" }
       ],
-      "indexes": ["primary key (id)", "ingestion_run_source (source_id, started_at desc)"],
+      "indexes": ["primary key (id)", "ingestion_run_source (source_id, started_at desc)", "ingestion_run_one_full: unique (source_id) where mode = 'full' and status = 'running'"],
       "rules": [
         "A full run that sees far fewer resources than its baseline is <b>held</b>: nothing is marked stale until a human releases it. A revoked credential looks exactly like everything being deleted.",
-        "A completed full run marks every resource of the source it did not see as stale."
+        "A completed full run marks every resource of the source it did not see as stale.",
+        "At most one full run per source is running, so feeder replicas need no leader election. A run idle for the source's <code>run_idle_timeout</code> is failed."
       ],
-      "writtenBy": ["catalog.start_run", "catalog.finish_run", "catalog.release_run", "catalog.fail_run", "catalog.ingest"],
+      "writtenBy": ["catalog.start_run", "catalog.finish_run", "catalog.release_run", "catalog.fail_run", "catalog.fail_idle_runs", "catalog.claim_run", "catalog.ingest"],
       "readBy": ["catalog.mark_stale", "catalog.claim_run"]
     },
     {
@@ -493,7 +515,8 @@
         { "name": "first_seen_at", "type": "timestamp with time zone", "origin": "generated", "by": "default now()" },
         { "name": "last_seen_at", "type": "timestamp with time zone", "origin": "generated", "by": "ingest" },
         { "name": "last_run_id", "type": "bigint", "origin": "external", "by": "connector passes its run id", "fk": "catalog.ingestion_run" },
-        { "name": "stale_since", "type": "timestamp with time zone", "origin": "generated", "by": "mark_stale; cleared by ingest", "note": "set when a full run missed it" }
+        { "name": "stale_since", "type": "timestamp with time zone", "origin": "generated", "by": "mark_stale; cleared by ingest", "note": "set when a full run missed it" },
+        { "name": "observed_at", "type": "timestamp with time zone", "origin": "external", "by": "the feeder (observedAt), or the write's time", "note": "older observations and retractions from this source are ignored" }
       ],
       "indexes": ["primary key (resource_id, source_id)", "resource_source_sweep (source_id, last_run_id)", "resource_source_external (source_id, external_id) where external_id is not null"],
       "rules": [
@@ -503,6 +526,19 @@
       ],
       "writtenBy": ["catalog.ingest", "catalog.retract", "catalog.mark_stale"],
       "readBy": ["catalog.merge_properties", "catalog.sweep", "api.resource", "api.user_for_subject"]
+    },
+    {
+      "id": "catalog.source_retraction", "kind": "table", "col": 1, "file": "0009_feeder_modes.sql",
+      "purpose": "A source's retraction of a resource, remembered so an older observation from that source arriving later can't bring it back.",
+      "columns": [
+        { "name": "resource_id", "type": "bigint", "origin": "generated", "by": "retract", "key": "PK", "fk": "catalog.resource" },
+        { "name": "source_id", "type": "text", "origin": "external", "by": "the calling source", "key": "PK", "fk": "catalog.source" },
+        { "name": "observed_at", "type": "timestamp with time zone", "origin": "external", "by": "the feeder (observedAt), or the write's time" }
+      ],
+      "indexes": ["primary key (resource_id, source_id)"],
+      "rules": ["Removed when the source observes the resource again with a newer observedAt."],
+      "writtenBy": ["catalog.retract", "catalog.ingest"],
+      "readBy": ["catalog.ingest"]
     },
     {
       "id": "catalog.link", "kind": "table", "col": 1, "file": "0002_schema.sql",
@@ -778,6 +814,9 @@
     { "from": "catalog.property_claim", "to": "catalog.kind", "type": "fk" },
     { "from": "catalog.property_claim", "to": "catalog.source", "type": "fk" },
     { "from": "catalog.ingestion_run", "to": "catalog.source", "type": "fk" },
+    { "from": "catalog.source_cursor", "to": "catalog.source", "type": "fk" },
+    { "from": "catalog.source_retraction", "to": "catalog.resource", "type": "fk" },
+    { "from": "catalog.source_retraction", "to": "catalog.source", "type": "fk" },
     { "from": "catalog.resource", "to": "catalog.kind", "type": "fk" },
     { "from": "catalog.resource_source", "to": "catalog.resource", "type": "fk" },
     { "from": "catalog.resource_source", "to": "catalog.source", "type": "fk" },
@@ -810,34 +849,42 @@
     { "from": "catalog.kind", "to": "api.kind", "type": "derived" }
   ],
   "functions": [
-    { "id": "catalog.ingest", "file": "0004_write.sql", "sig": "ingest(source, kind, identifier, title?, properties?, links?, external_id?, run_id?, actor_type?, actor?, reason?) → bigint",
-      "does": "The one upsert every source uses, including manual edits and the git reconciler. In one transaction: check the source may write the kind; resolve identity (identifier, then identity keys, then create; restore a tombstone); patch the source's observation; re-merge properties; replace this source's assertions for each link given; create placeholders for dangling targets; bump version and log; recompute ownership and membership if they could have changed.",
-      "touches": ["catalog.source", "catalog.kind", "catalog.resource", "catalog.resource_source", "catalog.link", "catalog.link_type", "catalog.ingestion_run", "catalog.change_log"] },
-    { "id": "catalog.retract", "file": "0004_write.sql", "sig": "retract(source, ref, actor_type?, actor?, reason?) → boolean",
-      "does": "A source no longer sees a resource. Removes its observation and link assertions; re-merges if other sources remain, otherwise tombstones it. Recomputes ownership of everything that inherited through it.",
-      "touches": ["catalog.resource", "catalog.resource_source", "catalog.link", "catalog.change_log"] },
+    { "id": "catalog.ingest", "file": "0009_feeder_modes.sql", "sig": "ingest(source, kind, identifier, title?, properties?, links?, external_id?, run_id?, actor_type?, actor?, reason?, observed_at?) → bigint",
+      "does": "The one upsert every source uses, including manual edits and the git reconciler. In one transaction: check the source may write the kind; resolve identity (identifier, then identity keys, then create; restore a tombstone); ignore the observation if it is older than the source's last word on the resource (still counted as seen by its run); patch the source's observation; re-merge properties; replace this source's assertions for each link given; create placeholders for dangling targets; bump version and log; recompute ownership and membership if they could have changed.",
+      "touches": ["catalog.source", "catalog.kind", "catalog.resource", "catalog.resource_source", "catalog.source_retraction", "catalog.link", "catalog.link_type", "catalog.ingestion_run", "catalog.change_log"] },
+    { "id": "catalog.retract", "file": "0009_feeder_modes.sql", "sig": "retract(source, ref, actor_type?, actor?, reason?, observed_at?) → boolean",
+      "does": "A source no longer sees a resource. Ignored if older than the source's last observation; otherwise remembered in source_retraction. Removes its observation and link assertions; re-merges if other sources remain, otherwise tombstones it. Recomputes ownership of everything that inherited through it.",
+      "touches": ["catalog.resource", "catalog.resource_source", "catalog.source_retraction", "catalog.link", "catalog.change_log"] },
     { "id": "catalog.define_kind", "file": "0004_write.sql", "sig": "define_kind(doc jsonb, actor = 'git')",
       "does": "Upserts a kind and its link types from a kind document, and ingests it as the resource kind:<id>.",
       "touches": ["catalog.kind", "catalog.link_type", "catalog.resource"] },
-    { "id": "catalog.define_source", "file": "0004_write.sql", "sig": "define_source(doc jsonb, actor = 'git')",
+    { "id": "catalog.define_source", "file": "0009_feeder_modes.sql", "sig": "define_source(doc jsonb, actor = 'git')",
       "does": "Upserts a source and its property claims, and ingests it as the resource source:<id>.",
       "touches": ["catalog.source", "catalog.property_claim", "catalog.resource"] },
-    { "id": "catalog.start_run", "file": "0004_write.sql", "sig": "start_run(source, mode = 'full') → bigint",
-      "does": "Opens an ingestion run; its baseline is the last completed full run's count.", "touches": ["catalog.ingestion_run"] },
+    { "id": "catalog.start_run", "file": "0009_feeder_modes.sql", "sig": "start_run(source, mode = 'full') → bigint",
+      "does": "Fails the source's idle runs, then opens an ingestion run; its baseline is the last completed full run's count. A second running full run of the source raises 55006 (object_in_use).", "touches": ["catalog.ingestion_run", "catalog.source"] },
     { "id": "catalog.finish_run", "file": "0004_write.sql", "sig": "finish_run(run_id) → run_status",
       "does": "Holds a full run that saw far fewer resources than its baseline. Otherwise completes it and, for full runs, marks unseen resources stale.",
       "touches": ["catalog.ingestion_run", "catalog.source", "catalog.resource_source"] },
     { "id": "catalog.release_run", "file": "0004_write.sql", "sig": "release_run(run_id, actor) → int",
       "does": "A human confirms a held run is genuine; marks stale what finish_run would have.", "touches": ["catalog.ingestion_run", "catalog.resource_source"] },
-    { "id": "catalog.claim_run", "file": "0008_run_ownership.sql", "sig": "claim_run(run_id, source) → ingestion_run",
-      "does": "The API's check before it writes to or finishes a run: the run must be the caller's source's and still running. Locks it for share, so it can't finish while a batch is written. Another source's run is reported as not found.",
+    { "id": "catalog.claim_run", "file": "0009_feeder_modes.sql", "sig": "claim_run(run_id, source) → ingestion_run",
+      "does": "The API's check before it writes to or finishes a run: the run must be the caller's source's and still running. Locks it (for no key update), so batches to one run are serialised and it can't finish while one is written, and records the activity. Another source's run is reported as not found.",
       "touches": ["catalog.ingestion_run"] },
     { "id": "catalog.fail_run", "file": "0008_run_ownership.sql", "sig": "fail_run(run_id, source, note?) → run_status",
       "does": "A feeder abandons its own run: failed, nothing marked stale.", "touches": ["catalog.ingestion_run"] },
+    { "id": "catalog.finish_source_run", "file": "0009_feeder_modes.sql", "sig": "finish_source_run(run_id, source) → ingestion_run",
+      "does": "What the API calls to finish a run: claim_run, then finish_run, then the run with its counts.", "touches": ["catalog.ingestion_run"] },
+    { "id": "catalog.fail_idle_runs", "file": "0009_feeder_modes.sql", "sig": "fail_idle_runs(source?, as_of = now()) → int",
+      "does": "Fails running runs with no batch for their source's run_idle_timeout: a feeder that crashed mid-run.", "touches": ["catalog.ingestion_run", "catalog.source"] },
+    { "id": "catalog.set_cursor", "file": "0009_feeder_modes.sql", "sig": "set_cursor(source, stream, value)",
+      "does": "Stores a change-stream position for the source, or clears it when value is null. Called in the batch's transaction.", "touches": ["catalog.source_cursor"] },
+    { "id": "catalog.source_cursors", "file": "0009_feeder_modes.sql", "sig": "source_cursors(source) → table(stream, value, updated_at)",
+      "does": "The source's stored positions, for a feeder resuming after a restart.", "touches": ["catalog.source_cursor"] },
     { "id": "catalog.mark_stale", "file": "0004_write.sql", "sig": "mark_stale(run) → int",
       "does": "Sets stale_since on every row of the run's source that the run did not see.", "touches": ["catalog.resource_source"] },
-    { "id": "catalog.sweep", "file": "0004_write.sql", "sig": "sweep(as_of = now()) → int",
-      "does": "Tombstones live resources that every source has considered stale for longer than the kind's stale_after, by retracting them for each source.",
+    { "id": "catalog.sweep", "file": "0009_feeder_modes.sql", "sig": "sweep(as_of = now()) → int",
+      "does": "Fails idle runs, then tombstones live resources that every source has considered stale for longer than the kind's stale_after, by retracting them for each source.",
       "touches": ["catalog.resource", "catalog.resource_source", "catalog.kind"] },
     { "id": "catalog.poll_changes", "file": "0004_write.sql", "sig": "poll_changes(consumer, limit = 100) → setof change_log",
       "does": "Change-log rows after the consumer's offset, in (tx_id, id) order, only below the oldest running transaction.", "touches": ["catalog.change_log", "catalog.consumer"] },
