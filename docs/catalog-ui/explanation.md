@@ -55,7 +55,6 @@ conventions. The first UI is small: a header, search, a resource page and a
 graph. It needs a few things:
 
 - elements with event handlers;
-- values that redraw what depends on them when they change;
 - a router;
 - one way to call the API.
 
@@ -67,9 +66,11 @@ That is about 700 lines on top of `web-sys`
 - no framework upgrade can break the UI;
 - the code is plain enough to read in an afternoon.
 
-The cost is that we own the reactive layer's bugs. It is kept deliberately
-simple: signals, effects and scopes, with no virtual DOM, no server-side
-rendering and no hydration. **When to revisit:** if the UI grows into
+The cost is that we own that plumbing's bugs. It is kept deliberately
+simple: each view redraws from its data, with no reactive layer, no virtual
+DOM, no server-side rendering and no hydration. A reactive layer (signals
+and effects) was planned, but the first screens don't need one: what
+changes is what the API returns, and redrawing a view from it is enough. **When to revisit:** if the UI grows into
 editing forms, many screens or several people working on it at once, a
 framework's tested plumbing will pay for its dependencies. The views are
 written as functions from data to elements, so they would port.

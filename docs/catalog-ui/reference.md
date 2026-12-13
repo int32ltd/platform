@@ -98,7 +98,8 @@ backend-for-frontend: the browser never holds an access or refresh token.
 | Post-logout redirect | `https://<host>/` |
 | Access token type | JWT |
 | Scopes | `openid profile email offline_access urn:zitadel:iam:user:resourceowner urn:zitadel:iam:org:project:id:<catalog project>:aud`; with `org`, also `urn:zitadel:iam:org:id:<zitadel org id>` |
-| Client id and secret | OpenBao `zitadel/apps/catalog` (`client_id`, `client_secret`), read at start-up like the other server secrets |
+| Client | its own ZITADEL application `catalog-ui` in the catalog's project, separate from the API's client |
+| Client id and secret | OpenBao `catalog/ui-oidc` (`client_id`, `client_secret`), read at start-up like the other server secrets |
 
 The `urn:zitadel:iam:org:id:<id>` scope makes ZITADEL show that
 organisation's login page and accept only its users.
@@ -251,14 +252,18 @@ the static files in `crates/catalog-ui/static/`:
 
 | Module | What | Size (estimate) |
 |---|---|---|
-| `dom` | element builder over `web-sys`: `el("div").class("x").child(…).on("click", …)` | 200 lines |
-| `reactive` | signals, derived values and effects; an effect re-runs when a signal it read changes; scopes dispose effects with their view | 250 lines |
-| `router` | History API routes ↔ `Route` enum | 120 lines |
-| `grpc_web` | unary call over `fetch`: framing, trailers, status mapping | 150 lines |
-| `api` | typed calls on `catalog-proto` messages, adding the organisation header | 150 lines |
-| `session` | `/auth/session`, the sign-in redirect, sign-out | 80 lines |
-| `views/*` | header, search, resource page, graph, table | 1,200 lines |
-| `graph` | force-directed layout and SVG drawing | 400 lines |
+| `dom` | element builder over `web-sys`: `el("div").class("x").child(…).on("click", …)`; handlers are freed with their elements (`wasm-bindgen --weak-refs`) | 150 lines |
+| `router` | History API routes ↔ `Route` enum | 250 lines |
+| `grpc_web` | unary call over `fetch`: framing, trailers, status mapping | 250 lines |
+| `api` | typed calls on `catalog-proto` messages, adding the organisation header | 100 lines |
+| `app` | the shell (header, sign-out), `/auth/session`, the sign-in redirect, navigation | 250 lines |
+| `views/*` | search, resource page, graph with its table | 800 lines |
+| `layout` | deterministic force-directed layout (Fruchterman–Reingold) | 150 lines |
+| `format` | values, times and kind colours as text | 80 lines |
+
+Each view redraws itself from data when that data changes; there is no
+reactive layer. A navigation counter drops answers that arrive after the
+person has moved on.
 
 `catalog-proto` gets a default feature `services`. Turned off, it
 generates only the prost messages, without tonic's client and server code,
@@ -288,9 +293,10 @@ wasm-bindgen --target web --no-typescript --out-dir crates/catalog-ui/dist \
 wasm-opt -Oz …   # optional, binaryen; skipped when not installed
 ```
 
-The UI's build script (`xtask ui`, a small Rust binary in the workspace)
-runs these, copies `static/`, and renames assets to content-hashed names,
-writing them into `index.html`. `catalog-server` built with `--features ui`
+The UI's build script (`crates/catalog-ui/build.sh`) runs these, checks the
+CLI's version against `Cargo.lock`, and renames assets to content-hashed
+names, writing them into `index.html` and `boot.js` (which loads the module,
+so the page has no inline script). `catalog-server` built with `--features ui`
 embeds `dist/` (`include_bytes!`, a generated path → bytes table). The
 release image's build stage runs the UI build before the server build, so
 the one image serves both.
