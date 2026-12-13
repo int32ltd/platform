@@ -33,7 +33,7 @@ own Postgres (`standalone.yaml`) and creates the same database, roles and
 Secret. CI uses that mode.
 
 ```
-./demo.sh up            # localenv apps apply, deploy k8s.yaml, recreate the schemas, load sql/*.sql
+./demo.sh up            # localenv apps apply, deploy k8s.yaml, recreate the schemas, apply the catalog migrations and seed
 ./demo.sh walkthrough   # the guided tour: 11 steps, prints SQL and results
 ./demo.sh test          # invariant checks (rolled back), then check-page
 ./demo.sh check-page    # does index.html match the live schema?
@@ -55,23 +55,28 @@ and building a change consumer.
 | File | What it is |
 |---|---|
 | [`.localenv.yaml`](./.localenv.yaml) | what the demo needs from the local environment: a database and four extra roles |
-| [`sql/_roles.psql`](./sql/_roles.psql) | role names as psql variables, prepended to every script: `<owner>_api`, `_ingest`, `_consumer`, `_auditor` |
-| [`sql/00-roles.sql`](./sql/00-roles.sql) | checks that those roles exist and the owner can `SET ROLE` to them |
-| [`sql/01-schema.sql`](./sql/01-schema.sql) | schemas, types, tables, indexes, change-log partitions |
-| [`sql/02-graph.sql`](./sql/02-graph.sql) | link validation, dangling attachment, single-valued precedence, property merge, ownership resolver, membership projection |
-| [`sql/03-write.sql`](./sql/03-write.sql) | `ingest`, `retract`, full-sync runs and sweep, outbox polling, `define_kind` / `define_source` |
-| [`sql/04-access.sql`](./sql/04-access.sql) | the viewer functions, `api.*` views and functions, `authz.fga_tuples`, privileges |
-| [`sql/05-seed.sql`](./sql/05-seed.sql) | kinds, sources and the worked graph |
+| [`catalog/`](https://github.com/int32ltd/catalog) | submodule: the [catalog repository](https://github.com/int32ltd/catalog) at a pinned commit. Its [`migrations/`](https://github.com/int32ltd/catalog/tree/main/migrations) are the schema (roles check, tables, graph logic, write path, read path and privileges), [`tests/sql/seed.sql`](https://github.com/int32ltd/catalog/blob/main/tests/sql/seed.sql) the worked graph and [`tests/sql/invariants.sql`](https://github.com/int32ltd/catalog/blob/main/tests/sql/invariants.sql) the invariant checks. `demo.sh` fetches it on first use |
+| [`roles.psql`](./roles.psql) | role names as psql variables (`<owner>_api`, `_ingest`, `_consumer`, `_auditor`), prepended to the walkthrough and the drift check's queries |
 | [`index.html`](./index.html) | the schema page: diagram, columns, origins, logic, guided tour. Renders from its embedded `schema-data` JSON |
 | [`flows.html`](./flows.html) | "How it works": worked scenarios with the rows each step writes. Renders from its embedded `flow-data` JSON |
 | [`walkthrough.sql`](./walkthrough.sql) | the guided SQL tour |
-| [`test.sql`](./test.sql) | invariant checks of the store itself |
 | [`fga/model.fga`](./fga/model.fga) | the OpenFGA model: the single copy, embedded verbatim in the service catalog reference |
 | [`fga/drift.py`](./fga/drift.py) | the drift check between OpenFGA and the SQL rule; also the reference full-reconcile sync |
 | [`k8s.yaml`](./k8s.yaml) | the `psql` client pod (owner credentials from Secret `catalog-data-store-db`, verified TLS) and OpenFGA |
 | [`Dockerfile`](./Dockerfile), [`pages.yaml`](./pages.yaml) | the demo pages web server (nginx, Debian): the demos landing page and every demo's HTML, served by `./demo.sh pages`. Build context `demos/`, filtered by [`../.dockerignore`](../.dockerignore) |
 | [`standalone.yaml`](./standalone.yaml) | Postgres for standalone mode (CI); not used on the local environment |
 | [`demo.sh`](./demo.sh) | deploy, load, run and connect, using `kubectl` |
+
+## Where the schema comes from
+
+The schema is not copied here: the API server in
+[int32ltd/catalog](https://github.com/int32ltd/catalog) owns it as sqlx
+migrations, and this demo applies the same files with `psql`, in order, each
+in one transaction. The `catalog` submodule pins the commit, so a schema
+change reaches the demo only through a pull request that moves the pin
+(Dependabot opens one weekly), and this repository's CI checks the pages and
+the walkthrough against it before it merges. To try an unmerged schema
+change, check out that commit in `catalog/` and run `./demo.sh up`.
 
 ## Trying things by hand
 
@@ -94,8 +99,8 @@ holding the connection details (the database only accepts TLS).
 
 ## Keeping the schema page current
 
-`index.html` must describe exactly the schema in `sql/`. This is a
-requirement, not a nicety: when a change adds, removes, renames or retypes a
+`index.html` must describe exactly the schema in the catalog migrations at the
+pinned commit. This is a requirement, not a nicety: when a change adds, removes, renames or retypes a
 table, view, column or function, update in the same change:
 
 1. the `schema-data` JSON block in `index.html`:

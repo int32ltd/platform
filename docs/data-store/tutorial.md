@@ -32,8 +32,9 @@ cd demos/data-store
 `up` runs `localenv apps apply` on `.localenv.yaml`, which gives the demo database
 `catalog_data_store` on the local environment's shared PostgreSQL, plus the four roles it
 separates privileges with (`catalog_data_store_api` and others). It then deploys a `psql` client
-pod and OpenFGA (`k8s.yaml`), drops and recreates the demo's schemas, and runs
-`sql/00-roles.sql` to `sql/05-seed.sql` as the database owner. The seed does not insert rows directly: every fact arrives
+pod and OpenFGA (`k8s.yaml`), drops and recreates the demo's schemas, and applies the
+[catalog repository](https://github.com/int32ltd/catalog)'s migrations (checked out as the
+`catalog` submodule) and its seed, `tests/sql/seed.sql`, as the database owner. The seed does not insert rows directly: every fact arrives
 through `catalog.ingest`, from the source that owns it, in the order real
 connectors would deliver it. `./demo.sh up` again always gives you a fresh copy.
 
@@ -381,7 +382,8 @@ nothing about resources she cannot see.
 ./demo.sh test
 ```
 
-This runs [`test.sql`](../../demos/data-store/test.sql) in a rolled-back
+This runs the catalog repository's
+[`tests/sql/invariants.sql`](https://github.com/int32ltd/catalog/blob/main/tests/sql/invariants.sql) in a rolled-back
 transaction, checks that the schema pages match the database, and runs the
 drift check. The drift check asks OpenFGA (deployed alongside Postgres) the
 same questions the SQL rule answers, for every user and resource, and fails if

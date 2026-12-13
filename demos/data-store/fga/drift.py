@@ -41,7 +41,7 @@ NS = os.environ.get("CATALOG_NAMESPACE", "catalog-data-store")
 # The psql client deployment from k8s.yaml: connects as the database owner
 # with the credentials in Secret catalog-data-store-db.
 PSQL = "deploy/psql"
-ROLES_PSQL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sql", "_roles.psql")
+ROLES_PSQL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "roles.psql")
 CLI_IMAGE = "docker.io/openfga/cli:v0.8.2"
 STORE = "catalog"
 HERE = os.path.dirname(os.path.abspath(__file__))

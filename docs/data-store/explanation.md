@@ -605,7 +605,9 @@ Open, needing a decision:
 3. **Incremental membership refresh.** `authz.refresh_memberships()` rebuilds
    the projections in full. That is fine for the demo and for thousands of
    users, but at 100k users with frequent delta syncs it should recompute only
-   the teams reachable from the changed group.
+   the teams reachable from the changed group. The full rebuild also makes
+   concurrent privileged-link changes take turns: it holds an advisory lock so
+   two rebuilds can't insert the same rows (catalog migration `0006`).
 4. **Synchronous ownership recompute limits.** As above: measure the largest
    subtree under a system. Move recompute behind the outbox only if a
    real transfer exceeds an agreed transaction budget.

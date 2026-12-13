@@ -319,7 +319,8 @@
 <!--
   SCHEMA DATA — the single source for this page.
 
-  Keep it in sync with demos/data-store/sql/. Every table, view and column in
+  Keep it in sync with the catalog repository's migrations/
+  (demos/data-store/catalog). Every table, view and column in
   the catalog, authz and api schemas, and every function in them, must appear
   here with the exact type Postgres reports. `./demo.sh test` fails when they
   differ (see the "Keeping this page current" section of the demo README).
@@ -336,7 +337,7 @@
   },
   "tables": [
     {
-      "id": "catalog.kind", "kind": "table", "col": 0, "file": "01-schema.sql",
+      "id": "catalog.kind", "kind": "table", "col": 0, "file": "0002_schema.sql",
       "purpose": "A resource type, defined as data. Adding a kind is an insert, not a migration.",
       "columns": [
         { "name": "id", "type": "text", "origin": "config", "by": "define_kind, from git", "key": "PK", "note": "e.g. component, aws_rds_instance; immutable" },
@@ -362,7 +363,7 @@
       "readBy": ["catalog.ingest", "catalog.link_validate", "api.kind", "authz.viewer_readable_kinds"]
     },
     {
-      "id": "catalog.link_type", "kind": "table", "col": 0, "file": "01-schema.sql",
+      "id": "catalog.link_type", "kind": "table", "col": 0, "file": "0002_schema.sql",
       "purpose": "A link declared on a kind: which kinds it may point at, how many, and what it means for ownership.",
       "columns": [
         { "name": "kind_id", "type": "text", "origin": "config", "by": "define_kind, from git", "key": "PK", "fk": "catalog.kind", "note": "the kind the link is declared on (the from side)" },
@@ -384,7 +385,7 @@
       "readBy": ["catalog.link_validate", "catalog.owner_paths", "catalog.recompute_owners", "catalog.ingest"]
     },
     {
-      "id": "catalog.property_claim", "kind": "table", "col": 0, "file": "01-schema.sql",
+      "id": "catalog.property_claim", "kind": "table", "col": 0, "file": "0002_schema.sql",
       "purpose": "Which source is authoritative for which property of which kind.",
       "columns": [
         { "name": "source_id", "type": "text", "origin": "config", "by": "define_source, from git", "key": "PK", "fk": "catalog.source" },
@@ -402,7 +403,7 @@
       "readBy": ["catalog.merge_properties", "api.update"]
     },
     {
-      "id": "catalog.source", "kind": "table", "col": 0, "file": "01-schema.sql",
+      "id": "catalog.source", "kind": "table", "col": 0, "file": "0002_schema.sql",
       "purpose": "An ingestion connector plus its mapping, and what it is allowed to write.",
       "columns": [
         { "name": "id", "type": "text", "origin": "config", "by": "define_source, from git", "key": "PK", "note": "e.g. entra-id, github, aws-prod-4711, manual" },
@@ -422,7 +423,7 @@
       "readBy": ["catalog.ingest", "catalog.finish_run"]
     },
     {
-      "id": "catalog.ingestion_run", "kind": "table", "col": 0, "file": "01-schema.sql",
+      "id": "catalog.ingestion_run", "kind": "table", "col": 0, "file": "0002_schema.sql",
       "purpose": "One sync run of one source. Full runs drive mark-and-sweep and the guard against mass deletion.",
       "columns": [
         { "name": "id", "type": "bigint", "origin": "generated", "by": "identity", "key": "PK" },
@@ -444,7 +445,7 @@
       "readBy": ["catalog.mark_stale"]
     },
     {
-      "id": "catalog.resource", "kind": "table", "col": 1, "file": "01-schema.sql",
+      "id": "catalog.resource", "kind": "table", "col": 1, "file": "0002_schema.sql",
       "purpose": "Every resource of every kind, one row each. The centre of the model.",
       "columns": [
         { "name": "id", "type": "bigint", "origin": "generated", "by": "identity", "key": "PK", "note": "internal; never leaves the database" },
@@ -482,7 +483,7 @@
       "readBy": ["api.resource", "catalog.owner_paths", "authz.fga_tuples", "api.search"]
     },
     {
-      "id": "catalog.resource_source", "kind": "table", "col": 1, "file": "01-schema.sql",
+      "id": "catalog.resource_source", "kind": "table", "col": 1, "file": "0002_schema.sql",
       "purpose": "Provenance and freshness: one row per resource per source that has seen it, holding what that source said.",
       "columns": [
         { "name": "resource_id", "type": "bigint", "origin": "generated", "by": "ingest: identity resolution", "key": "PK", "fk": "catalog.resource" },
@@ -504,7 +505,7 @@
       "readBy": ["catalog.merge_properties", "catalog.sweep", "api.resource"]
     },
     {
-      "id": "catalog.link", "kind": "table", "col": 1, "file": "01-schema.sql",
+      "id": "catalog.link", "kind": "table", "col": 1, "file": "0002_schema.sql",
       "purpose": "Typed, directed edges between resources, one row per edge per source that asserts it.",
       "columns": [
         { "name": "id", "type": "bigint", "origin": "generated", "by": "identity", "key": "PK" },
@@ -533,7 +534,7 @@
       "readBy": ["catalog.owner_paths", "catalog.recompute_owners", "authz.group_user", "api.link", "authz.fga_tuples"]
     },
     {
-      "id": "catalog.scorecard_result", "kind": "table", "col": 1, "file": "01-schema.sql",
+      "id": "catalog.scorecard_result", "kind": "table", "col": 1, "file": "0002_schema.sql",
       "purpose": "The current result of each scorecard for each resource.",
       "columns": [
         { "name": "resource_id", "type": "bigint", "origin": "derived", "by": "scorecards consumer", "key": "PK", "fk": "catalog.resource" },
@@ -548,7 +549,7 @@
       "readBy": []
     },
     {
-      "id": "catalog.scorecard_history", "kind": "table", "col": 1, "file": "01-schema.sql",
+      "id": "catalog.scorecard_history", "kind": "table", "col": 1, "file": "0002_schema.sql",
       "purpose": "Every scorecard evaluation over time, so trend reports are a query.",
       "columns": [
         { "name": "resource_id", "type": "bigint", "origin": "derived", "by": "scorecards consumer", "ref": "catalog.resource" },
@@ -563,7 +564,7 @@
       "readBy": []
     },
     {
-      "id": "catalog.change_log", "kind": "table", "col": 2, "file": "01-schema.sql",
+      "id": "catalog.change_log", "kind": "table", "col": 2, "file": "0002_schema.sql",
       "purpose": "Every change to every resource: the audit trail, the outbox and the history users see.",
       "columns": [
         { "name": "id", "type": "bigint", "origin": "generated", "by": "identity", "key": "PK" },
@@ -589,7 +590,7 @@
       "readBy": ["catalog.poll_changes", "api.change"]
     },
     {
-      "id": "catalog.consumer", "kind": "table", "col": 2, "file": "01-schema.sql",
+      "id": "catalog.consumer", "kind": "table", "col": 2, "file": "0002_schema.sql",
       "purpose": "Outbox offsets, one row per consumer of the change log.",
       "columns": [
         { "name": "name", "type": "text", "origin": "config", "by": "registered by the platform team", "key": "PK", "note": "openfga-sync, scorecards, search-indexer, kafka-relay" },
@@ -602,7 +603,7 @@
       "readBy": ["catalog.poll_changes"]
     },
     {
-      "id": "authz.access_grant", "kind": "view", "col": 3, "file": "02-graph.sql",
+      "id": "authz.access_grant", "kind": "view", "col": 3, "file": "0003_graph.sql",
       "purpose": "Every access grant, read straight from links: platform admins and auditors, and kind-wide editors.",
       "columns": [
         { "name": "relation", "type": "text", "origin": "computed", "by": "view: computed on every read", "note": "admin, auditor or editor" },
@@ -622,7 +623,7 @@
       "readBy": ["authz.refresh_memberships", "authz.fga_tuples"]
     },
     {
-      "id": "authz.group_user", "kind": "view", "col": 3, "file": "02-graph.sql",
+      "id": "authz.group_user", "kind": "view", "col": 3, "file": "0003_graph.sql",
       "purpose": "Every user in every group, following nested groups. A view over members links.",
       "columns": [
         { "name": "group_ref", "type": "text", "origin": "computed", "by": "view: computed on every read" },
@@ -634,7 +635,7 @@
       "readBy": ["authz.refresh_memberships"]
     },
     {
-      "id": "authz.user_team", "kind": "table", "col": 3, "file": "01-schema.sql",
+      "id": "authz.user_team", "kind": "table", "col": 3, "file": "0002_schema.sql",
       "purpose": "Derived: which teams each user belongs to. The query path's copy of what OpenFGA computes.",
       "columns": [
         { "name": "user_ref", "type": "text", "origin": "derived", "by": "refresh_memberships", "key": "PK" },
@@ -649,7 +650,7 @@
       "readBy": ["authz.viewer_teams"]
     },
     {
-      "id": "authz.user_role", "kind": "table", "col": 3, "file": "01-schema.sql",
+      "id": "authz.user_role", "kind": "table", "col": 3, "file": "0002_schema.sql",
       "purpose": "Derived: platform roles per user, from the admins/auditors links on platform:default and group membership.",
       "columns": [
         { "name": "user_ref", "type": "text", "origin": "derived", "by": "refresh_memberships", "key": "PK" },
@@ -661,7 +662,7 @@
       "readBy": ["authz.viewer_is"]
     },
     {
-      "id": "authz.user_kind_grant", "kind": "table", "col": 3, "file": "01-schema.sql",
+      "id": "authz.user_kind_grant", "kind": "table", "col": 3, "file": "0002_schema.sql",
       "purpose": "Derived: kind-wide grants per user, from editors links on kind resources and membership.",
       "columns": [
         { "name": "user_ref", "type": "text", "origin": "derived", "by": "refresh_memberships", "key": "PK" },
@@ -674,7 +675,7 @@
       "readBy": ["authz.viewer_readable_kinds", "authz.viewer_privileged_kinds", "authz.viewer_can_edit"]
     },
     {
-      "id": "authz.fga_tuples", "kind": "view", "col": 3, "file": "04-access.sql",
+      "id": "authz.fga_tuples", "kind": "view", "col": 3, "file": "0005_access.sql",
       "purpose": "The full OpenFGA tuple set the catalog should have written, derived from the graph.",
       "columns": [
         { "name": "object", "type": "text", "origin": "computed", "by": "view: computed on every read", "note": "e.g. resource:component/checkout-service" },
@@ -690,7 +691,7 @@
       "readBy": []
     },
     {
-      "id": "api.resource", "kind": "view", "col": 4, "file": "04-access.sql",
+      "id": "api.resource", "kind": "view", "col": 4, "file": "0005_access.sql",
       "purpose": "Resources the current viewer may see, with sensitive properties redacted. The one copy of the visibility rule.",
       "columns": [
         { "name": "ref", "type": "text", "origin": "computed", "by": "view: computed on every read" },
@@ -720,7 +721,7 @@
       "readBy": ["api.get", "api.search", "api.who_owns", "api.context", "api.update", "authz.access_matrix"]
     },
     {
-      "id": "api.link", "kind": "view", "col": 4, "file": "04-access.sql",
+      "id": "api.link", "kind": "view", "col": 4, "file": "0005_access.sql",
       "purpose": "Applied edges whose both ends the viewer can see (a dangling edge needs only its source end).",
       "columns": [
         { "name": "from_ref", "type": "text", "origin": "computed", "by": "view: computed on every read" },
@@ -737,7 +738,7 @@
       "readBy": ["api.context"]
     },
     {
-      "id": "api.change", "kind": "view", "col": 4, "file": "04-access.sql",
+      "id": "api.change", "kind": "view", "col": 4, "file": "0005_access.sql",
       "purpose": "History of resources the viewer can see now, with sensitive values in diffs replaced by \"(redacted)\".",
       "columns": [
         { "name": "occurred_at", "type": "timestamp with time zone", "origin": "computed", "by": "view: computed on every read" },
@@ -755,7 +756,7 @@
       "readBy": ["api.changes_since"]
     },
     {
-      "id": "api.kind", "kind": "view", "col": 4, "file": "04-access.sql",
+      "id": "api.kind", "kind": "view", "col": 4, "file": "0005_access.sql",
       "purpose": "Kind definitions with their links, for clients that build typed schemas (GraphQL).",
       "columns": [
         { "name": "id", "type": "text", "origin": "computed", "by": "view: computed on every read" },
@@ -809,86 +810,86 @@
     { "from": "catalog.kind", "to": "api.kind", "type": "derived" }
   ],
   "functions": [
-    { "id": "catalog.ingest", "file": "03-write.sql", "sig": "ingest(source, kind, identifier, title?, properties?, links?, external_id?, run_id?, actor_type?, actor?, reason?) → bigint",
+    { "id": "catalog.ingest", "file": "0004_write.sql", "sig": "ingest(source, kind, identifier, title?, properties?, links?, external_id?, run_id?, actor_type?, actor?, reason?) → bigint",
       "does": "The one upsert every source uses, including manual edits and the git reconciler. In one transaction: check the source may write the kind; resolve identity (identifier, then identity keys, then create; restore a tombstone); patch the source's observation; re-merge properties; replace this source's assertions for each link given; create placeholders for dangling targets; bump version and log; recompute ownership and membership if they could have changed.",
       "touches": ["catalog.source", "catalog.kind", "catalog.resource", "catalog.resource_source", "catalog.link", "catalog.link_type", "catalog.ingestion_run", "catalog.change_log"] },
-    { "id": "catalog.retract", "file": "03-write.sql", "sig": "retract(source, ref, actor_type?, actor?, reason?) → boolean",
+    { "id": "catalog.retract", "file": "0004_write.sql", "sig": "retract(source, ref, actor_type?, actor?, reason?) → boolean",
       "does": "A source no longer sees a resource. Removes its observation and link assertions; re-merges if other sources remain, otherwise tombstones it. Recomputes ownership of everything that inherited through it.",
       "touches": ["catalog.resource", "catalog.resource_source", "catalog.link", "catalog.change_log"] },
-    { "id": "catalog.define_kind", "file": "03-write.sql", "sig": "define_kind(doc jsonb, actor = 'git')",
+    { "id": "catalog.define_kind", "file": "0004_write.sql", "sig": "define_kind(doc jsonb, actor = 'git')",
       "does": "Upserts a kind and its link types from a kind document, and ingests it as the resource kind:<id>.",
       "touches": ["catalog.kind", "catalog.link_type", "catalog.resource"] },
-    { "id": "catalog.define_source", "file": "03-write.sql", "sig": "define_source(doc jsonb, actor = 'git')",
+    { "id": "catalog.define_source", "file": "0004_write.sql", "sig": "define_source(doc jsonb, actor = 'git')",
       "does": "Upserts a source and its property claims, and ingests it as the resource source:<id>.",
       "touches": ["catalog.source", "catalog.property_claim", "catalog.resource"] },
-    { "id": "catalog.start_run", "file": "03-write.sql", "sig": "start_run(source, mode = 'full') → bigint",
+    { "id": "catalog.start_run", "file": "0004_write.sql", "sig": "start_run(source, mode = 'full') → bigint",
       "does": "Opens an ingestion run; its baseline is the last completed full run's count.", "touches": ["catalog.ingestion_run"] },
-    { "id": "catalog.finish_run", "file": "03-write.sql", "sig": "finish_run(run_id) → run_status",
+    { "id": "catalog.finish_run", "file": "0004_write.sql", "sig": "finish_run(run_id) → run_status",
       "does": "Holds a full run that saw far fewer resources than its baseline. Otherwise completes it and, for full runs, marks unseen resources stale.",
       "touches": ["catalog.ingestion_run", "catalog.source", "catalog.resource_source"] },
-    { "id": "catalog.release_run", "file": "03-write.sql", "sig": "release_run(run_id, actor) → int",
+    { "id": "catalog.release_run", "file": "0004_write.sql", "sig": "release_run(run_id, actor) → int",
       "does": "A human confirms a held run is genuine; marks stale what finish_run would have.", "touches": ["catalog.ingestion_run", "catalog.resource_source"] },
-    { "id": "catalog.mark_stale", "file": "03-write.sql", "sig": "mark_stale(run) → int",
+    { "id": "catalog.mark_stale", "file": "0004_write.sql", "sig": "mark_stale(run) → int",
       "does": "Sets stale_since on every row of the run's source that the run did not see.", "touches": ["catalog.resource_source"] },
-    { "id": "catalog.sweep", "file": "03-write.sql", "sig": "sweep(as_of = now()) → int",
+    { "id": "catalog.sweep", "file": "0004_write.sql", "sig": "sweep(as_of = now()) → int",
       "does": "Tombstones live resources that every source has considered stale for longer than the kind's stale_after, by retracting them for each source.",
       "touches": ["catalog.resource", "catalog.resource_source", "catalog.kind"] },
-    { "id": "catalog.poll_changes", "file": "03-write.sql", "sig": "poll_changes(consumer, limit = 100) → setof change_log",
+    { "id": "catalog.poll_changes", "file": "0004_write.sql", "sig": "poll_changes(consumer, limit = 100) → setof change_log",
       "does": "Change-log rows after the consumer's offset, in (tx_id, id) order, only below the oldest running transaction.", "touches": ["catalog.change_log", "catalog.consumer"] },
-    { "id": "catalog.ack_changes", "file": "03-write.sql", "sig": "ack_changes(consumer, tx xid8, id bigint)",
+    { "id": "catalog.ack_changes", "file": "0004_write.sql", "sig": "ack_changes(consumer, tx xid8, id bigint)",
       "does": "Advances a consumer's offset, never backwards.", "touches": ["catalog.consumer"] },
-    { "id": "catalog.log_change", "file": "03-write.sql", "sig": "log_change(resource_id, ref, version, op, actor_type, actor, diff, reason)",
+    { "id": "catalog.log_change", "file": "0004_write.sql", "sig": "log_change(resource_id, ref, version, op, actor_type, actor, diff, reason)",
       "does": "Appends to the change log and notifies listeners on catalog_changes.", "touches": ["catalog.change_log"] },
-    { "id": "catalog.merge_properties", "file": "02-graph.sql", "sig": "merge_properties(resource_id) → (properties, provenance)",
+    { "id": "catalog.merge_properties", "file": "0003_graph.sql", "sig": "merge_properties(resource_id) → (properties, provenance)",
       "does": "For each key any source observed: candidates are the sources claiming it, plus manual if nobody does; lowest priority wins.",
       "touches": ["catalog.resource_source", "catalog.property_claim"] },
-    { "id": "catalog.owner_paths", "file": "02-graph.sql", "sig": "owner_paths(resource_id) → table(owner_ref, refs[], links[])",
+    { "id": "catalog.owner_paths", "file": "0003_graph.sql", "sig": "owner_paths(resource_id) → table(owner_ref, refs[], links[])",
       "does": "The ownership resolver, and the only place ownership logic lives. A team owns itself; else an applied grants link to a live team names the owner; else follow applied inherits links recursively, at most 6 hops, skipping refs already on the path. Each row is one owner with its proof.",
       "touches": ["catalog.resource", "catalog.link", "catalog.link_type"] },
-    { "id": "catalog.resolve_owners", "file": "02-graph.sql", "sig": "resolve_owners(resource_id) → text[]",
+    { "id": "catalog.resolve_owners", "file": "0003_graph.sql", "sig": "resolve_owners(resource_id) → text[]",
       "does": "Distinct, sorted owners from owner_paths. {} means unowned.", "touches": [] },
-    { "id": "catalog.recompute_owners", "file": "02-graph.sql", "sig": "recompute_owners(resource_id, actor_type, actor, reason) → int",
+    { "id": "catalog.recompute_owners", "file": "0003_graph.sql", "sig": "recompute_owners(resource_id, actor_type, actor, reason) → int",
       "does": "Walks backwards over grants/inherits links from a resource and rewrites effective_owners wherever the resolver now disagrees, logging op = owners. Runs inside the write transaction, so access is never stale.",
       "touches": ["catalog.resource", "catalog.link", "catalog.link_type", "catalog.change_log"] },
-    { "id": "catalog.apply_single_link", "file": "02-graph.sql", "sig": "apply_single_link(from_id, name)",
+    { "id": "catalog.apply_single_link", "file": "0003_graph.sql", "sig": "apply_single_link(from_id, name)",
       "does": "Re-applies precedence for a single-valued link: manual first, then earliest.", "touches": ["catalog.link"] },
-    { "id": "catalog.link_validate", "file": "02-graph.sql", "sig": "trigger: before insert on catalog.link",
+    { "id": "catalog.link_validate", "file": "0003_graph.sql", "sig": "trigger: before insert on catalog.link",
       "does": "Rejects undeclared links and wrong target kinds, whatever the write path; fills to_id if the target exists.", "touches": ["catalog.link", "catalog.link_type"] },
-    { "id": "catalog.attach_dangling", "file": "02-graph.sql", "sig": "trigger: after insert on catalog.resource",
+    { "id": "catalog.attach_dangling", "file": "0003_graph.sql", "sig": "trigger: after insert on catalog.resource",
       "does": "Attaches every dangling link whose to_ref is the new resource.", "touches": ["catalog.link"] },
-    { "id": "catalog.change_log_immutable", "file": "01-schema.sql", "sig": "trigger: before update or delete on catalog.change_log",
+    { "id": "catalog.change_log_immutable", "file": "0002_schema.sql", "sig": "trigger: before update or delete on catalog.change_log",
       "does": "Raises: the change log is append-only.", "touches": ["catalog.change_log"] },
-    { "id": "catalog.ensure_change_log_partition", "file": "01-schema.sql", "sig": "ensure_change_log_partition(month date) → text",
+    { "id": "catalog.ensure_change_log_partition", "file": "0002_schema.sql", "sig": "ensure_change_log_partition(month date) → text",
       "does": "Creates a month's change-log partition. Schedule it (or pg_partman) to stay ahead.", "touches": ["catalog.change_log"] },
-    { "id": "catalog.jsonb_diff", "file": "02-graph.sql", "sig": "jsonb_diff(a jsonb, b jsonb) → jsonb",
+    { "id": "catalog.jsonb_diff", "file": "0003_graph.sql", "sig": "jsonb_diff(a jsonb, b jsonb) → jsonb",
       "does": "{ key: { from, to } } for every key whose value differs.", "touches": [] },
-    { "id": "authz.refresh_memberships", "file": "02-graph.sql", "sig": "refresh_memberships()",
-      "does": "Rebuilds user_team, user_role and user_kind_grant from links alone: nested group membership, backedBy, and the admins/auditors/editors grants. Each statement materialises the group closure in a CTE; no temporary tables.",
+    { "id": "authz.refresh_memberships", "file": "0006_serialize_membership_refresh.sql", "sig": "refresh_memberships()",
+      "does": "Rebuilds user_team, user_role and user_kind_grant from links alone: nested group membership, backedBy, and the admins/auditors/editors grants. Each statement materialises the group closure in a CTE; no temporary tables. Takes a transaction-scoped advisory lock first, so concurrent rebuilds run one at a time.",
       "touches": ["authz.group_user", "authz.access_grant", "authz.user_team", "authz.user_role", "authz.user_kind_grant"] },
-    { "id": "authz.viewer", "file": "04-access.sql", "sig": "viewer() → text",
+    { "id": "authz.viewer", "file": "0005_access.sql", "sig": "viewer() → text",
       "does": "The current catalog.viewer, if it is a live user resource; otherwise null.", "touches": ["catalog.resource"] },
-    { "id": "authz.viewer_teams", "file": "04-access.sql", "sig": "viewer_teams() → text[]", "does": "The viewer's teams.", "touches": ["authz.user_team"] },
-    { "id": "authz.viewer_is", "file": "04-access.sql", "sig": "viewer_is(role) → boolean", "does": "Whether the viewer holds a platform role.", "touches": ["authz.user_role"] },
-    { "id": "authz.viewer_readable_kinds", "file": "04-access.sql", "sig": "viewer_readable_kinds() → text[]",
+    { "id": "authz.viewer_teams", "file": "0005_access.sql", "sig": "viewer_teams() → text[]", "does": "The viewer's teams.", "touches": ["authz.user_team"] },
+    { "id": "authz.viewer_is", "file": "0005_access.sql", "sig": "viewer_is(role) → boolean", "does": "Whether the viewer holds a platform role.", "touches": ["authz.user_role"] },
+    { "id": "authz.viewer_readable_kinds", "file": "0005_access.sql", "sig": "viewer_readable_kinds() → text[]",
       "does": "Kinds the viewer may list regardless of ownership: org kinds, kind grants, everything for admins and auditors.", "touches": ["catalog.kind", "authz.user_kind_grant"] },
-    { "id": "authz.viewer_privileged_kinds", "file": "04-access.sql", "sig": "viewer_privileged_kinds() → text[]",
+    { "id": "authz.viewer_privileged_kinds", "file": "0005_access.sql", "sig": "viewer_privileged_kinds() → text[]",
       "does": "Kinds the viewer sees in full regardless of ownership: kind grants, everything for admins and auditors.", "touches": ["catalog.kind", "authz.user_kind_grant"] },
-    { "id": "authz.viewer_can_edit", "file": "04-access.sql", "sig": "viewer_can_edit(kind, owners) → boolean",
+    { "id": "authz.viewer_can_edit", "file": "0005_access.sql", "sig": "viewer_can_edit(kind, owners) → boolean",
       "does": "Owner team member, kind editor or admin.", "touches": ["authz.user_kind_grant"] },
-    { "id": "authz.viewer_can_transfer", "file": "04-access.sql", "sig": "viewer_can_transfer(kind) → boolean",
+    { "id": "authz.viewer_can_transfer", "file": "0005_access.sql", "sig": "viewer_can_transfer(kind) → boolean",
       "does": "Platform admin: moving ownership is a privileged write.", "touches": [] },
-    { "id": "authz.access_matrix", "file": "04-access.sql", "sig": "access_matrix(ref) → table(user_ref, can_view, sees_sensitive, can_edit, can_transfer)",
+    { "id": "authz.access_matrix", "file": "0005_access.sql", "sig": "access_matrix(ref) → table(user_ref, can_view, sees_sensitive, can_edit, can_transfer)",
       "does": "Admin diagnostic: evaluates the API's own rule for every live user against one resource.", "touches": ["api.resource"] },
-    { "id": "api.get", "file": "04-access.sql", "sig": "get(ref) → setof api.resource", "does": "One resource, if visible.", "touches": ["api.resource"] },
-    { "id": "api.search", "file": "04-access.sql", "sig": "search(query, kind?, limit = 20) → setof api.resource",
+    { "id": "api.get", "file": "0005_access.sql", "sig": "get(ref) → setof api.resource", "does": "One resource, if visible.", "touches": ["api.resource"] },
+    { "id": "api.search", "file": "0005_access.sql", "sig": "search(query, kind?, limit = 20) → setof api.resource",
       "does": "Full-text search: the GIN index finds candidates, api.resource decides visibility.", "touches": ["catalog.resource", "api.resource"] },
-    { "id": "api.who_owns", "file": "04-access.sql", "sig": "who_owns(ref) → table(owner, path)",
+    { "id": "api.who_owns", "file": "0005_access.sql", "sig": "who_owns(ref) → table(owner, path)",
       "does": "Each owner with the path that proves it; steps the viewer cannot see are shown as (hidden).", "touches": ["catalog.resource", "api.resource"] },
-    { "id": "api.context", "file": "04-access.sql", "sig": "context(focus[], depth = 2, max_resources = 60) → jsonb",
+    { "id": "api.context", "file": "0005_access.sql", "sig": "context(focus[], depth = 2, max_resources = 60) → jsonb",
       "does": "A bounded neighbourhood for agents, walked in both directions over api.link. Filtering happens before the budget, so truncation never reveals hidden resources.",
       "touches": ["api.resource", "api.link"] },
-    { "id": "api.changes_since", "file": "04-access.sql", "sig": "changes_since(ts) → setof api.change", "does": "Visible history after a timestamp.", "touches": ["api.change"] },
-    { "id": "api.update", "file": "04-access.sql", "sig": "update(ref, properties?, links?, reason?) → setof api.resource",
+    { "id": "api.changes_since", "file": "0005_access.sql", "sig": "changes_since(ts) → setof api.change", "does": "Visible history after a timestamp.", "touches": ["api.change"] },
+    { "id": "api.update", "file": "0005_access.sql", "sig": "update(ref, properties?, links?, reason?) → setof api.resource",
       "does": "A manual edit on behalf of the viewer: needs can_edit, and can_transfer for the owner link or any privileged (access-granting) link; rejects source-claimed properties; writes through catalog.ingest as manual.",
       "touches": ["api.resource", "catalog.property_claim", "catalog.link_type"] }
   ],
@@ -929,7 +930,7 @@ const D = JSON.parse(document.getElementById("schema-data").textContent);
 const T = Object.fromEntries(D.tables.map((t) => [t.id, t]));
 const F = Object.fromEntries(D.functions.map((f) => [f.id, f]));
 const SCHEMA_COLOR = { catalog: "var(--s-catalog)", authz: "var(--s-authz)", api: "var(--s-api)" };
-const SRC = "https://github.com/int32ltd/platform/blob/main/demos/data-store/sql/";
+const SRC = "https://github.com/int32ltd/catalog/blob/main/migrations/";
 const schemaOf = (id) => id.split(".")[0];
 const short = (ty) => ty.replace("timestamp with time zone", "timestamptz");
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -1090,7 +1091,7 @@ function tablePanes(t) {
       <h4>Every function that touches it</h4>${chips(usedBy)}</div>`,
     indexes: t.indexes.length ? `<div class="pane"><ul class="rules">${t.indexes.map((i) => `<li><code>${esc(i)}</code></li>`).join("")}</ul></div>`
                               : `<p class="empty">${t.kind === "view" ? "A view: it uses the indexes of the tables it reads." : "None."}</p>`,
-    source: `<div class="pane src"><p>Defined in <a href="${SRC}${t.file}">sql/${t.file}</a>.</p><p>Spec: <a href="https://github.com/int32ltd/platform/blob/main/docs/data-store/reference.md">reference.md</a> · rationale: <a href="https://github.com/int32ltd/platform/blob/main/docs/data-store/explanation.md">explanation.md</a></p></div>`,
+    source: `<div class="pane src"><p>Defined in <a href="${SRC}${t.file}">migrations/${t.file}</a>.</p><p>Spec: <a href="https://github.com/int32ltd/platform/blob/main/docs/data-store/reference.md">reference.md</a> · rationale: <a href="https://github.com/int32ltd/platform/blob/main/docs/data-store/explanation.md">explanation.md</a></p></div>`,
   };
 }
 
@@ -1114,7 +1115,7 @@ function renderInspector() {
     tabsEl.style.display = "none";
     panes.innerHTML = `<div class="pane"><pre class="sig">${esc(f.sig)}</pre><p>${esc(f.does)}</p>
       <h4>Tables and views it touches</h4>${chips(f.touches)}
-      <p class="src">Defined in <a href="${SRC}${f.file}">sql/${f.file}</a>.</p></div>`;
+      <p class="src">Defined in <a href="${SRC}${f.file}">migrations/${f.file}</a>.</p></div>`;
   }
   tabsEl.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { tab = b.dataset.tab; renderInspector(); }));
   panes.querySelectorAll("[data-t]").forEach((b) => b.addEventListener("click", () => selectTable(b.dataset.t)));

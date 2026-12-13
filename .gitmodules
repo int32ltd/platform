@@ -1,0 +1,3 @@
+[submodule "demos/data-store/catalog"]
+	path = demos/data-store/catalog
+	url = https://github.com/int32ltd/catalog.git

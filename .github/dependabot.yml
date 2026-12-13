@@ -1,0 +1,11 @@
+# Keeps the catalog submodule (demos/data-store/catalog) current: a weekly pull
+# request moves the pin, and the Data store workflow checks the demo, its pages
+# and the walkthrough against the new schema before it merges.
+version: 2
+updates:
+  - package-ecosystem: gitsubmodule
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "Bump"
