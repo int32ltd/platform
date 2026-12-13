@@ -429,7 +429,7 @@
         { "name": "id", "type": "bigint", "origin": "generated", "by": "identity", "key": "PK" },
         { "name": "source_id", "type": "text", "origin": "external", "by": "connector, via start_run", "fk": "catalog.source" },
         { "name": "mode", "type": "text", "origin": "external", "by": "connector, via start_run", "note": "full or delta" },
-        { "name": "status", "type": "run_status", "origin": "generated", "by": "start_run / finish_run / release_run", "note": "running, completed, held, failed" },
+        { "name": "status", "type": "run_status", "origin": "generated", "by": "start_run / finish_run / release_run / fail_run", "note": "running, completed, held, failed" },
         { "name": "started_at", "type": "timestamp with time zone", "origin": "generated", "by": "default now()" },
         { "name": "finished_at", "type": "timestamp with time zone", "origin": "generated", "by": "finish_run" },
         { "name": "resources_seen", "type": "integer", "origin": "generated", "by": "ingest counts each resource once" },
@@ -441,8 +441,8 @@
         "A full run that sees far fewer resources than its baseline is <b>held</b>: nothing is marked stale until a human releases it. A revoked credential looks exactly like everything being deleted.",
         "A completed full run marks every resource of the source it did not see as stale."
       ],
-      "writtenBy": ["catalog.start_run", "catalog.finish_run", "catalog.release_run", "catalog.ingest"],
-      "readBy": ["catalog.mark_stale"]
+      "writtenBy": ["catalog.start_run", "catalog.finish_run", "catalog.release_run", "catalog.fail_run", "catalog.ingest"],
+      "readBy": ["catalog.mark_stale", "catalog.claim_run"]
     },
     {
       "id": "catalog.resource", "kind": "table", "col": 1, "file": "0002_schema.sql",
@@ -829,6 +829,11 @@
       "touches": ["catalog.ingestion_run", "catalog.source", "catalog.resource_source"] },
     { "id": "catalog.release_run", "file": "0004_write.sql", "sig": "release_run(run_id, actor) → int",
       "does": "A human confirms a held run is genuine; marks stale what finish_run would have.", "touches": ["catalog.ingestion_run", "catalog.resource_source"] },
+    { "id": "catalog.claim_run", "file": "0008_run_ownership.sql", "sig": "claim_run(run_id, source) → ingestion_run",
+      "does": "The API's check before it writes to or finishes a run: the run must be the caller's source's and still running. Locks it for share, so it can't finish while a batch is written. Another source's run is reported as not found.",
+      "touches": ["catalog.ingestion_run"] },
+    { "id": "catalog.fail_run", "file": "0008_run_ownership.sql", "sig": "fail_run(run_id, source, note?) → run_status",
+      "does": "A feeder abandons its own run: failed, nothing marked stale.", "touches": ["catalog.ingestion_run"] },
     { "id": "catalog.mark_stale", "file": "0004_write.sql", "sig": "mark_stale(run) → int",
       "does": "Sets stale_since on every row of the run's source that the run did not see.", "touches": ["catalog.resource_source"] },
     { "id": "catalog.sweep", "file": "0004_write.sql", "sig": "sweep(as_of = now()) → int",
