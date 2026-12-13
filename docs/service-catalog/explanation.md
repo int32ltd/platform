@@ -30,6 +30,7 @@ Contents:
 - [Owner-only visibility and what it costs](#owner-only-visibility-and-what-it-costs)
 - [Agents are not special](#agents-are-not-special)
 - [Why query the catalog instead of live systems](#why-query-the-catalog-instead-of-live-systems)
+- [Why feeders both listen and scan](#why-feeders-both-listen-and-scan)
 - [Why Postgres and not DataHub](#why-postgres-and-not-datahub)
 - [Decisions and open questions](#decisions-and-open-questions)
 
@@ -221,6 +222,49 @@ and who is on call) that no single source can answer; and cost — one indexed
 query instead of fan-out API calls with rate limits. The price is staleness,
 which is why freshness is on every fact and `catalog_changes_since` exists.
 
+## Why feeders both listen and scan
+
+Scanning a whole source on every run is simple and always right, but it is
+slow and expensive. GitHub's API rate limit makes a full scan of a large
+organisation take tens of minutes, so an hourly scan leaves the map up to an
+hour behind. Webhooks, delta queries and watches bring that down to seconds,
+but none of them is reliable on its own:
+
+- **Webhooks get lost.** GitHub does not redeliver a webhook that failed. A
+  receiver that was down for a deploy misses whatever happened meanwhile, and
+  nothing tells it.
+- **Events arrive out of order.** A redelivery, two receivers, or a scan that
+  read an object a moment before an event changed it can all apply an older
+  state after a newer one.
+- **Event payloads are partial.** A push event names a repository but not
+  its catalog file; a group change notification may carry only an id.
+
+So events decide *when* the catalog learns something, and the source's
+current state decides *what* it learns. Three rules follow
+([Feeder modes](./reference.md#feeder-modes)):
+
+- An event triggers a read of current state.
+- Every write carries the time its state was read, and the catalog ignores
+  older writes.
+- A full scan still runs on a schedule, to catch whatever the events
+  missed.
+
+With those rules, losing, repeating or reordering events costs only latency
+until the next scan, never correctness. The scan also measures the events: if
+the events delivered everything, the scan changes nothing.
+
+The catalog, not the feeder, keeps the cursors, and in the same transaction
+as the writes they cover. The alternative is a feeder with local state: a
+volume, a single replica, and a cursor that can get ahead of what was
+written if the feeder crashes between the two. Storing cursors in the
+catalog lets feeders run as stateless Deployments, and makes a restart a
+resume.
+
+Coordinating scans through the catalog (one running full run per source)
+follows from the same idea. Replicas exist for webhook availability, and the
+database already decides which run is current, so a second coordinator
+(leader election) would only be a second thing to keep consistent.
+
 ## Why Postgres and not DataHub
 
 The store is a Postgres-backed catalog service (schema in
@@ -264,6 +308,10 @@ Decided in this document:
   they agree.
 - Postgres-backed catalog service rather than DataHub as the store; the
   platform-abstraction docs are updated to match.
+- Feeders combine a fast mode (push, watch or incremental pull) with a
+  scheduled full scan. Events trigger reads of current state, writes are
+  ordered by `observedAt`, and cursors are stored in the catalog with the
+  writes they cover.
 
 Open, needing a decision from the platform owners:
 
@@ -285,3 +333,10 @@ Open, needing a decision from the platform owners:
    known.
 4. **Message bus.** Kafka if already operated; otherwise the Postgres outbox
    pattern is sufficient at the stated scale.
+5. **How webhooks reach feeders.** SaaS sources (GitHub.com, PagerDuty) need
+   a public endpoint. The options are a public gateway route per feeder
+   (signature-verified and rate-limited), or a relay the platform already
+   runs (an event bus with public ingestion, or a GitHub App delivering to a
+   queue). Recommendation: the public gateway route. Signature verification
+   makes it no weaker than a relay, and it has one fewer moving part.
+   This needs confirming with whoever owns the ingress.
