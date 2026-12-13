@@ -3,10 +3,11 @@
 #
 #   ./demo.sh up            provision the database (see Modes), deploy the psql
 #                           client and OpenFGA (k8s.yaml), recreate the schema
-#                           from sql/*.sql, and load OpenFGA from authz.fga_tuples
+#                           from the catalog repository's migrations, load its
+#                           seed, and load OpenFGA from authz.fga_tuples
 #   ./demo.sh walkthrough   run the guided walkthrough (walkthrough.sql)
-#   ./demo.sh test          run the invariant checks (test.sql, rolled back),
-#                           then check-page, then drift
+#   ./demo.sh test          run the catalog repository's invariant checks
+#                           (rolled back), then check-page, then drift
 #   ./demo.sh drift [--apply]
 #                           compare the two authorization evaluators: SQL rule
 #                           vs OpenFGA (fga/drift.py); --apply repairs
@@ -29,8 +30,11 @@
 #   standalone          clusters without localenv (CI): deploys standalone.yaml
 #                       and creates the same database, roles and Secret itself
 #
-# Needs kubectl and python3. Nothing outside the demo namespace is changed,
-# apart from what localenv provisions for it.
+# The schema, seed and invariant checks come from int32ltd/catalog, checked out
+# at a pinned commit in the catalog/ submodule (fetched on first use).
+#
+# Needs git, kubectl and python3. Nothing outside the demo namespace is
+# changed, apart from what localenv provisions for it.
 set -eu
 cd "$(dirname "$0")"
 MODE=${CATALOG_PG:-localenv}
@@ -50,7 +54,30 @@ pod_psql() {   # SQL on stdin, as the database owner, via the psql client pod
 }
 
 run_sql() {    # run_sql <file>: the role-name preamble, then the file
-  { cat sql/_roles.psql; echo; cat "$1"; } | pod_psql
+  { cat roles.psql; echo; cat "$1"; } | pod_psql
+}
+
+# The catalog repository, pinned by the submodule. Its migrations are what the
+# API server applies with sqlx; here psql applies them the same way: in file
+# order, each in one transaction unless its first line is `-- no-transaction`.
+CATALOG=catalog
+catalog_src() {
+  [ -f "$CATALOG/migrations/0001_roles.sql" ] && return
+  echo "fetching the catalog schema (git submodule $CATALOG)"
+  git submodule update --init "$CATALOG" >/dev/null
+}
+
+migrate() {
+  for f in "$CATALOG"/migrations/[0-9]*.sql; do
+    printf 'migrating %s\n' "${f#"$CATALOG"/}"
+    if head -n 1 "$f" | grep -q '^-- no-transaction'; then
+      pod_psql < "$f" >/dev/null
+    else
+      { echo 'begin;'; cat "$f"; echo; echo 'commit;'; } | pod_psql >/dev/null
+    fi
+  done
+  printf 'seeding %s\n' tests/sql/seed.sql
+  pod_psql < "$CATALOG/tests/sql/seed.sql" >/dev/null
 }
 
 # Standalone mode: create what localenv would (owner, database, marked NOLOGIN
@@ -223,7 +250,9 @@ check_page() {
 
 case "${1:-}" in
   up)
+    catalog_src
     echo "cluster: $(kubectl config current-context), mode: $MODE, namespace: $NS"
+    echo "catalog schema: int32ltd/catalog@$(git -C "$CATALOG" rev-parse --short HEAD)"
     if [ "$MODE" = localenv ]; then
       command -v localenv >/dev/null || {
         echo "localenv not found: install the local environment, or run with CATALOG_PG=standalone" >&2; exit 1; }
@@ -240,16 +269,17 @@ case "${1:-}" in
     # The owner can't drop its own database (it can only connect to that one),
     # so start over by dropping the demo's schemas.
     echo "drop schema if exists api, authz, catalog cascade;" | pod_psql
-    for f in sql/[0-9]*.sql; do
-      printf 'loading %s\n' "$f"
-      run_sql "$f" >/dev/null
-    done
+    migrate
     kubectl -n "$NS" rollout status deployment/openfga --timeout=180s >/dev/null
     python3 -I fga/drift.py sync | tail -1
     echo "ready: database $OWNER (via $NS/psql) and $NS/openfga"
     ;;
   walkthrough) run_sql walkthrough.sql ;;
-  test)        run_sql test.sql && check_page && python3 -I fga/drift.py check ;;
+  test)
+    catalog_src
+    pod_psql -v api_role="${OWNER}_api" < "$CATALOG/tests/sql/invariants.sql"
+    check_page && python3 -I fga/drift.py check
+    ;;
   drift)       shift; python3 -I fga/drift.py check "$@" ;;
   check-page)  check_page ;;
   pages)
@@ -269,5 +299,5 @@ case "${1:-}" in
       kubectl delete namespace "$NS"
     fi
     ;;
-  *)           sed -n '2,34p' "$0"; exit 1 ;;
+  *)           sed -n '2,37p' "$0"; exit 1 ;;
 esac

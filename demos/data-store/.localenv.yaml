@@ -4,7 +4,7 @@
 # and Secret `catalog-data-store-db` with its credentials.
 name: catalog-data-store
 database: true
-# The schema separates privileges (sql/00-roles.sql). The owner role can't
+# The schema separates privileges (catalog/migrations/0001_roles.sql). The owner role can't
 # create roles on the shared cluster, so localenv creates these NOLOGIN roles,
 # catalog_data_store_<role>, and lets the owner SET ROLE to them.
 databaseRoles: [api, ingest, consumer, auditor]

@@ -1,4 +1,6 @@
--- _roles.psql — role names, prepended by demo.sh to every script it runs.
+-- roles.psql — role names, prepended by demo.sh to walkthrough.sql and by
+-- fga/drift.py to its queries. (The schema itself, from the catalog
+-- repository, derives the names from current_user and needs no variables.)
 --
 -- demo.sh connects as the database owner (on localenv: catalog_data_store).
 -- The other roles are named <owner>_<role>, which is how localenv names the

@@ -4,7 +4,9 @@ The PostgreSQL schema of the service catalog: every schema, table, column,
 index, function, view and role. No rationale here; see
 [explanation.md](./explanation.md) for why it is built this way. The runnable
 version is [`demos/data-store/`](../../demos/data-store/), and every name below
-is defined in its [`sql/`](../../demos/data-store/sql/) folder.
+is defined in the [catalog repository](https://github.com/int32ltd/catalog)'s
+[`migrations/`](https://github.com/int32ltd/catalog/tree/main/migrations), which the demo
+checks out as its `catalog` submodule.
 
 Contents:
 
@@ -158,10 +160,11 @@ Roles are named after the database owner, `<owner>_<role>`. In the demo the owne
 | `<owner>_auditor` | no | `select` on every `catalog` and `authz` table |
 
 The four extra roles must exist before the schema is loaded, as `NOLOGIN` roles the owner may
-`SET ROLE` to; `sql/00-roles.sql` checks this and stops with a hint otherwise. On the local
+`SET ROLE` to; migration `0001_roles.sql` checks this and stops with a hint otherwise. On the local
 environment they come from `.localenv.yaml` (`databaseRoles: [api, ingest, consumer, auditor]`),
-which creates exactly these names on the shared PostgreSQL. Scripts refer to them through psql
-variables (`:"api_role"`, …) set by `sql/_roles.psql`.
+which creates exactly these names on the shared PostgreSQL. The migrations derive the names from
+`current_user`; the demo's own scripts refer to them through psql variables (`:"api_role"`, …)
+set by `roles.psql`.
 
 `execute` on functions is revoked from `PUBLIC`, so a role can call only what it
 is granted. Entry points other roles call are `security definer` with
@@ -482,7 +485,7 @@ consumers can wait on `LISTEN` instead of polling on a timer.
 | `catalog.resolve_owners(resource_id) → text[]` | distinct sorted owners from `owner_paths`; `{}` is unowned |
 | `catalog.recompute_owners(resource_id, actor_type, actor, reason) → int` | reverse walk from the resource over `grants`/`inherits` links; for each live dependent whose `resolve_owners` differs from `effective_owners`, update and log `op = owners`. Returns the number changed. |
 | `catalog.apply_single_link(from_id, name)` | re-applies precedence for a `many: false` link |
-| `authz.refresh_memberships()` | rebuilds `user_team`, `user_role` and `user_kind_grant` from links only: `authz.group_user`, `team.backedBy` and `authz.access_grant`. Each statement materialises the group closure in a CTE (no temporary tables) |
+| `authz.refresh_memberships()` | rebuilds `user_team`, `user_role` and `user_kind_grant` from links only: `authz.group_user`, `team.backedBy` and `authz.access_grant`. Each statement materialises the group closure in a CTE (no temporary tables). Takes a transaction-scoped advisory lock first, so concurrent rebuilds run one at a time: the second waits for the first to commit and then sees its links |
 
 Triggers:
 
@@ -621,7 +624,9 @@ byte-for-byte `fga/model.fga` (`./demo.sh check-page`).
 
 ## Invariants
 
-Checked by [`demos/data-store/test.sql`](../../demos/data-store/test.sql):
+Checked by the catalog repository's
+[`tests/sql/invariants.sql`](https://github.com/int32ltd/catalog/blob/main/tests/sql/invariants.sql)
+(`./demo.sh test`):
 
 1. `effective_owners = resolve_owners(id)` for every live resource.
 2. `authz.user_team` equals a fresh rebuild.
