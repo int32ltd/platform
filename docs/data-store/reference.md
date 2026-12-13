@@ -155,7 +155,7 @@ Roles are named after the database owner, `<owner>_<role>`. In the demo the owne
 |---|---|---|
 | database owner (`<owner>`) | yes: the schema is loaded as this role | owns every object; definer of every `security definer` function. Not a superuser, no `CREATEROLE` |
 | `<owner>_api` | no (grant to the catalog service's login) | `select` on `api.*` views, `execute` on `api.*` functions and the `authz.viewer*` functions. Nothing on `catalog.*` tables. |
-| `<owner>_ingest` | no (grant to connector logins) | `execute` on `catalog.ingest`, `catalog.retract`, `catalog.start_run`, `catalog.finish_run` |
+| `<owner>_ingest` | no (grant to connector logins) | `execute` on `catalog.ingest`, `catalog.retract`, `catalog.start_run`, `catalog.finish_run`, `catalog.claim_run`, `catalog.fail_run` |
 | `<owner>_consumer` | no (grant to consumer logins) | `execute` on `catalog.poll_changes`, `catalog.ack_changes` |
 | `<owner>_auditor` | no | `select` on every `catalog` and `authz` table |
 
@@ -457,6 +457,8 @@ is recomputed either way.
 | `catalog.start_run(source text, mode text = 'full') → bigint` | opens a run; `baseline` = `resources_seen` of the last completed full run |
 | `catalog.finish_run(run_id bigint) → run_status` | full run with `resources_seen < baseline × (1 − threshold)`: `held`, nothing marked. Otherwise `completed`, and for full runs every `resource_source` row of the source not seen by this run gets `stale_since = now()` |
 | `catalog.release_run(run_id bigint, actor text) → int` | a human confirms a held run; marks stale as `finish_run` would have; returns the number marked |
+| `catalog.claim_run(run_id bigint, source text) → ingestion_run` | the API's ownership check before a batch is written to a run or a run is finished. Returns the run locked `for share`. A run that is missing or belongs to another source raises `P0002` ("not found", so one source can't probe another's runs). A run that isn't `running` raises `55000` |
+| `catalog.fail_run(run_id bigint, source text, note text = null) → run_status` | a feeder abandons its own run (after `claim_run`): `failed`, `finished_at` and `note` set, nothing marked stale |
 | `catalog.sweep(as_of timestamptz = now()) → int` | tombstones (via `retract` for each source) every live resource whose every `resource_source` row is stale, the newest for longer than the kind's `stale_after` |
 
 ### Outbox
