@@ -51,6 +51,9 @@ map onto database objects.
 | Tombstone (soft delete) | `catalog.resource.deleted_at`; on hard delete, incoming `link.to_id` is set to null |
 | Source, its mapping, `writes.kinds`, `writes.ownsProperties` | `catalog.source`, `catalog.property_claim`, plus a resource `source:<id>` |
 | Mark-and-sweep, 20% drop guard | `catalog.ingestion_run`, `resource_source.stale_since`, `catalog.sweep()` |
+| [Feeder modes](../service-catalog/reference.md#feeder-modes): `observedAt` ordering | `resource_source.observed_at`, `catalog.source_retraction` |
+| Feeder cursors | `catalog.source_cursor` |
+| One full run per source, idle runs, `resourcesChanged` | `ingestion_run_one_full` index, `catalog.fail_idle_runs()`, `ingestion_run.resources_changed` |
 | Change log | `catalog.change_log` (partitioned by month) |
 | Message bus (`catalog.changes`) | outbox: `catalog.poll_changes()` / `catalog.ack_changes()` over the change log |
 | User, identity group, team | `catalog.resource` rows of kinds `user`, `identity_group`, `team` |
@@ -75,6 +78,9 @@ erDiagram
   source ||--o{ resource_source : observes
   source ||--o{ link : asserts
   source ||--o{ ingestion_run : runs
+  source ||--o{ source_cursor : "resumes from"
+  source ||--o{ source_retraction : retracted
+  resource ||--o{ source_retraction : ""
   ingestion_run ||--o{ resource_source : "last saw"
   resource ||--o{ resource_source : "seen by"
   resource ||--o{ link : "from_id"
@@ -155,7 +161,7 @@ Roles are named after the database owner, `<owner>_<role>`. In the demo the owne
 |---|---|---|
 | database owner (`<owner>`) | yes: the schema is loaded as this role | owns every object; definer of every `security definer` function. Not a superuser, no `CREATEROLE` |
 | `<owner>_api` | no (grant to the catalog service's login) | `select` on `api.*` views, `execute` on `api.*` functions and the `authz.viewer*` functions. Nothing on `catalog.*` tables. |
-| `<owner>_ingest` | no (grant to connector logins) | `execute` on `catalog.ingest`, `catalog.retract`, `catalog.start_run`, `catalog.finish_run`, `catalog.claim_run`, `catalog.fail_run` |
+| `<owner>_ingest` | no (grant to connector logins) | `execute` on `catalog.ingest`, `catalog.retract`, `catalog.start_run`, `catalog.finish_run`, `catalog.claim_run`, `catalog.fail_run`, `catalog.finish_source_run`, `catalog.set_cursor`, `catalog.source_cursors` |
 | `<owner>_consumer` | no (grant to consumer logins) | `execute` on `catalog.poll_changes`, `catalog.ack_changes` |
 | `<owner>_auditor` | no | `select` on every `catalog` and `authz` table |
 
@@ -228,6 +234,8 @@ Unique partial index `link_type_one_grant`: at most one `grants` link per kind.
 | `writes_kinds` | `text[]` | kinds this source may create or update; `*` means all |
 | `full_sync_drop_threshold` | `numeric` | 0–1, default 0.20 |
 | `freshness_slo` | `interval` | e.g. the identity provider's membership-propagation SLO |
+| `full_scan_interval` | `interval` | how often the feeder scans in full (`fullScanInterval`); null for sources that can't list |
+| `run_idle_timeout` | `interval` | default 1 hour (`runIdleTimeout`): a run with no batch for this long is failed |
 
 The source `manual` is special in two ways: it supplies every property no
 other source claims, and its assertion wins a single-valued link.
@@ -253,6 +261,23 @@ other source claims, and its assertion wins a single-valued link.
 | `resources_seen` | `int` | distinct resources ingested with this run id |
 | `baseline` | `int` | `resources_seen` of the source's last completed full run |
 | `note` | `text` | outcome, e.g. why a run was held |
+| `last_activity_at` | `timestamptz` | set by `claim_run` on every batch |
+| `resources_changed` | `int` | observations in the run that changed something; near zero on a full scan means the source's events delivered everything |
+
+Partial unique index `ingestion_run_one_full` on `(source_id) where mode = 'full' and status = 'running'`:
+at most one running full run per source.
+
+### `catalog.source_cursor`
+
+| Column | Type | Notes |
+|---|---|---|
+| `source_id` | `text` PK, FK → `source` (cascade) | |
+| `stream` | `text` PK | `^[a-z0-9][a-z0-9._/-]*$`, e.g. `users`, `deployments/prod-eu` |
+| `value` | `text` | the position: a delta token, a `resourceVersion`, an event sequence; opaque to the catalog |
+| `updated_at` | `timestamptz` | |
+
+Written in the same transaction as the batch it covers, so it is never ahead
+of what was written.
 
 ### `catalog.resource`
 
@@ -285,6 +310,19 @@ Unique `(kind, identifier)`. Sensitive properties are never in `search`.
 | `first_seen_at`, `last_seen_at` | `timestamptz` | |
 | `last_run_id` | `bigint` FK → `ingestion_run` | the last run that saw it |
 | `stale_since` | `timestamptz` | set when a completed full run did not see it; cleared when seen again |
+| `observed_at` | `timestamptz` | the `observedAt` of the source's last applied observation; older observations and retractions are ignored |
+
+### `catalog.source_retraction`
+
+| Column | Type | Notes |
+|---|---|---|
+| `resource_id` | `bigint` PK, FK → `resource` (cascade) | |
+| `source_id` | `text` PK, FK → `source` (cascade) | |
+| `observed_at` | `timestamptz` | when the source confirmed the resource gone |
+
+A source's retraction, kept so that an older observation from that source
+arriving later can't bring the resource back. Deleted when the source
+observes the resource again with a newer `observedAt`.
 
 ### `catalog.link`
 
@@ -411,7 +449,8 @@ catalog.ingest(
   p_run_id      bigint  = null,     -- counts the resource as seen by this run
   p_actor_type  catalog.actor_type = 'source',
   p_actor       text    = null,     -- defaults to p_source
-  p_reason      text    = null
+  p_reason      text    = null,
+  p_observed_at timestamptz = null  -- when the source's state was read; null: now()
 ) returns bigint                    -- resource id
 ```
 
@@ -421,8 +460,12 @@ Steps, in one transaction:
 2. Identity resolution: exact `(kind, identifier)`; else the first live
    resource matching any of the kind's `identity_keys` in `p_properties`; else
    create. A tombstoned match is restored (`op = restore`).
-3. Upsert `resource_source` (patch `observed`, set `last_seen_at`, clear
-   `stale_since`). Count the resource against `p_run_id` once.
+   If the match's `resource_source.observed_at` or `source_retraction.observed_at`
+   for this source is later than `p_observed_at`, stop here: the observation
+   is older than the source's last word. It still counts as seen by `p_run_id`.
+3. Upsert `resource_source` (patch `observed`, set `last_seen_at` and
+   `observed_at`, clear `stale_since`) and delete any `source_retraction` row.
+   Count the resource against `p_run_id` once.
 4. Recompute `properties` and `property_provenance` with
    `catalog.merge_properties`.
 5. For each link name in `p_links`: validate against `link_type` (`23514` if
@@ -436,15 +479,21 @@ Steps, in one transaction:
    `catalog.recompute_owners`.
 9. If a privileged link changed (`members`, `backedBy`, `admins`,
    `auditors`, `editors`): `authz.refresh_memberships`.
+10. If anything changed and `p_run_id` is set: count it in the run's
+    `resources_changed`.
 
 ### `catalog.retract`
 
 ```sql
 catalog.retract(p_source text, p_ref text,
-                p_actor_type catalog.actor_type = 'source', p_actor text = null, p_reason text = null)
-returns boolean   -- false if no live resource has that ref
+                p_actor_type catalog.actor_type = 'source', p_actor text = null, p_reason text = null,
+                p_observed_at timestamptz = null)
+returns boolean   -- false if nothing was removed
 ```
 
+Ignored (`false`) if the source's last observation of the resource is later
+than `p_observed_at`. Otherwise records it in `source_retraction`, and returns
+`false` if the resource is already tombstoned or this source never had it.
 Removes the source's observation and link assertions. If another source still
 has the resource, its properties are re-merged (`op = update`); otherwise it is
 tombstoned (`op = delete`, `effective_owners = '{}'`). Ownership of dependents
@@ -454,12 +503,14 @@ is recomputed either way.
 
 | Function | Behaviour |
 |---|---|
-| `catalog.start_run(source text, mode text = 'full') → bigint` | opens a run; `baseline` = `resources_seen` of the last completed full run |
+| `catalog.start_run(source text, mode text = 'full') → bigint` | fails the source's idle runs, then opens a run; `baseline` = `resources_seen` of the last completed full run. A second running full run of the source raises `55006` (`object_in_use`) |
 | `catalog.finish_run(run_id bigint) → run_status` | full run with `resources_seen < baseline × (1 − threshold)`: `held`, nothing marked. Otherwise `completed`, and for full runs every `resource_source` row of the source not seen by this run gets `stale_since = now()` |
 | `catalog.release_run(run_id bigint, actor text) → int` | a human confirms a held run; marks stale as `finish_run` would have; returns the number marked |
-| `catalog.claim_run(run_id bigint, source text) → ingestion_run` | the API's ownership check before a batch is written to a run or a run is finished. Returns the run locked `for share`. A run that is missing or belongs to another source raises `P0002` ("not found", so one source can't probe another's runs). A run that isn't `running` raises `55000` |
+| `catalog.claim_run(run_id bigint, source text) → ingestion_run` | the API's ownership check before a batch is written to a run or a run is finished. Locks the run `for no key update`, which serialises batches to one run, and sets `last_activity_at`. A run that is missing or belongs to another source raises `P0002` ("not found", so one source can't probe another's runs). A run that isn't `running` raises `55000` |
 | `catalog.fail_run(run_id bigint, source text, note text = null) → run_status` | a feeder abandons its own run (after `claim_run`): `failed`, `finished_at` and `note` set, nothing marked stale |
-| `catalog.sweep(as_of timestamptz = now()) → int` | tombstones (via `retract` for each source) every live resource whose every `resource_source` row is stale, the newest for longer than the kind's `stale_after` |
+| `catalog.finish_source_run(run_id bigint, source text) → ingestion_run` | what the API calls: `claim_run`, `finish_run`, then the run with its counts |
+| `catalog.fail_idle_runs(source text = null, as_of timestamptz = now()) → int` | fails running runs whose `last_activity_at` is older than their source's `run_idle_timeout` |
+| `catalog.sweep(as_of timestamptz = now()) → int` | fails idle runs, then tombstones (via `retract` for each source) every live resource whose every `resource_source` row is stale, the newest for longer than the kind's `stale_after` |
 
 ### Outbox
 
@@ -471,12 +522,19 @@ is recomputed either way.
 Every change-log insert also sends `pg_notify('catalog_changes', ref)` so
 consumers can wait on `LISTEN` instead of polling on a timer.
 
+### Cursors
+
+| Function | Behaviour |
+|---|---|
+| `catalog.set_cursor(source text, stream text, value text)` | stores the position, or deletes it when `value` is null; called in the batch's transaction |
+| `catalog.source_cursors(source text) → table(stream, value, updated_at)` | the source's stored positions |
+
 ### Platform configuration
 
 | Function | Behaviour |
 |---|---|
 | `catalog.define_kind(doc jsonb, actor text = 'git')` | upserts `kind` and its `link_type` rows from a kind document (the YAML in the [catalog reference](../service-catalog/reference.md#kinds), as JSON; `sensitive`, `materialiseOnReference`, `staleAfter`, per-link `privileged` added), removes undeclared links, and ingests `kind:<id>`. An optional `editors` list becomes that resource's `editors` links. |
-| `catalog.define_source(doc jsonb, actor text = 'git')` | upserts `source` and its `property_claim` rows (`writes.kinds`, `writes.ownsProperties`, optional `writes.priority.<kind>`), and ingests `source:<id>` |
+| `catalog.define_source(doc jsonb, actor text = 'git')` | upserts `source` and its `property_claim` rows (`writes.kinds`, `writes.ownsProperties`, optional `writes.priority.<kind>`, `fullScanInterval`, `runIdleTimeout`), and ingests `source:<id>` |
 
 ## Derivation functions
 
@@ -655,6 +713,13 @@ Checked by the catalog repository's
     `admins` link removes admin.
 13. A team member cannot change their own team's `backedBy` (privileged);
     a platform admin can.
+14. Older observations and retractions from a source are ignored; a
+    retraction blocks older observations until a newer one arrives; an
+    ignored observation still counts as seen by its run.
+15. At most one full run per source is running; idle runs are failed;
+    `resources_changed` counts only observations that changed something.
+16. Cursors are kept per source and stream, cleared by null, and not
+    readable by `<owner>_api`.
 
 ## Sizing and indexes
 
@@ -675,5 +740,6 @@ Sizing assumptions from the catalog reference: ~500k resources, ~5M links,
 | `link_dangling` on `(to_ref) where to_id is null` | dangling attachment, dangling-edge reports |
 | `resource_source_sweep` on `(source_id, last_run_id)` | mark-and-sweep |
 | `resource_source_external` on `(source_id, external_id) where external_id is not null` | `api.user_for_subject`: token subject to user |
+| `ingestion_run_one_full` unique on `(source_id) where mode = 'full' and status = 'running'` | one running full run per source |
 | `change_log_tx` on `(tx_id, id)`, `change_log_resource` on `(resource_id, occurred_at)` | outbox polling, per-resource history |
 | `user_team` PK `(user_ref, team_ref)`, `user_team_team` | the viewer's teams; team membership listings |
