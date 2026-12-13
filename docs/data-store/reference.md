@@ -537,6 +537,8 @@ Visibility, for the current `catalog.viewer`:
 | `api.get(ref)` | the `api.resource` row, or nothing |
 | `api.search(query, kind = null, limit = 20)` | `api.resource` rows matching `websearch_to_tsquery('simple', query)`, ranked |
 | `api.who_owns(ref)` | `(owner, path)` per owner, e.g. `aws_rds_instance:… --component--> component:… --owner--> team:payments`; path steps the viewer cannot see are shown as `(hidden)` |
+| `api.who_owns_paths(ref)` | `(owner, refs text[], links text[])` per path: the same answer as `api.who_owns`, as arrays. `links[i]` leads from `refs[i]` to `refs[i+1]`; a step the viewer cannot see is `null` in `refs`. The API server uses it for typed ownership paths. |
+| `api.user_for_subject(source, subject)` | the ref of the live `user` whose `resource_source.external_id` from `source` is `subject`; at most two rows (two means ambiguous). Security definer, called before a viewer is set: the API server maps a verified token's `sub` to the viewer with it. |
 | `api.context(focus text[], depth = 2, max_resources = 60)` | `jsonb`: `{ focus, truncated, resources: [{ref, title, depth, owners, properties, redacted, freshness}], links: [{from, link, to}] }`. The neighbourhood is walked in both directions over `api.link`, nearest first, cut at `max_resources`. |
 | `api.changes_since(ts)` | `api.change` rows after `ts` |
 | `api.update(ref, properties = '{}', links = '{}', reason = null)` | the updated `api.resource` row. Requires a live viewer and `can_edit`; touching the kind's `grants` link or any privileged link also requires `can_transfer`. Properties claimed by a source are rejected (`42501`). Writes through `catalog.ingest` as `manual` with `actor = user:<viewer>`. |
@@ -670,5 +672,6 @@ Sizing assumptions from the catalog reference: ~500k resources, ~5M links,
 | `link_reverse` on `(to_id, name)` | reverse traversal: dependents, owner recompute, `api.context` |
 | `link_dangling` on `(to_ref) where to_id is null` | dangling attachment, dangling-edge reports |
 | `resource_source_sweep` on `(source_id, last_run_id)` | mark-and-sweep |
+| `resource_source_external` on `(source_id, external_id) where external_id is not null` | `api.user_for_subject`: token subject to user |
 | `change_log_tx` on `(tx_id, id)`, `change_log_resource` on `(resource_id, occurred_at)` | outbox polling, per-resource history |
 | `user_team` PK `(user_ref, team_ref)`, `user_team_team` | the viewer's teams; team membership listings |
