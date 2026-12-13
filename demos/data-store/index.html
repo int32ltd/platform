@@ -480,7 +480,7 @@
         "Users, identity groups, teams and the platform itself are rows here too, with kinds <code>user</code>, <code>identity_group</code>, <code>team</code> and <code>platform</code>. Who belongs to what and who administers what are links between them, never separate tables."
       ],
       "writtenBy": ["catalog.ingest", "catalog.retract", "catalog.recompute_owners"],
-      "readBy": ["api.resource", "catalog.owner_paths", "authz.fga_tuples", "api.search"]
+      "readBy": ["api.resource", "catalog.owner_paths", "authz.fga_tuples", "api.search", "api.user_for_subject"]
     },
     {
       "id": "catalog.resource_source", "kind": "table", "col": 1, "file": "0002_schema.sql",
@@ -495,14 +495,14 @@
         { "name": "last_run_id", "type": "bigint", "origin": "external", "by": "connector passes its run id", "fk": "catalog.ingestion_run" },
         { "name": "stale_since", "type": "timestamp with time zone", "origin": "generated", "by": "mark_stale; cleared by ingest", "note": "set when a full run missed it" }
       ],
-      "indexes": ["primary key (resource_id, source_id)", "resource_source_sweep (source_id, last_run_id)"],
+      "indexes": ["primary key (resource_id, source_id)", "resource_source_sweep (source_id, last_run_id)", "resource_source_external (source_id, external_id) where external_id is not null"],
       "rules": [
         "Raw observations are kept so the merged view can always be rebuilt, priorities can change, and disagreements are a plain query.",
         "Each write is a patch: keys given replace the source's observation, <code>null</code> removes a key.",
         "The API exposes only <code>last_seen_at</code> and staleness (as <code>freshness</code>), never <code>observed</code>, which may hold sensitive values."
       ],
       "writtenBy": ["catalog.ingest", "catalog.retract", "catalog.mark_stale"],
-      "readBy": ["catalog.merge_properties", "catalog.sweep", "api.resource"]
+      "readBy": ["catalog.merge_properties", "catalog.sweep", "api.resource", "api.user_for_subject"]
     },
     {
       "id": "catalog.link", "kind": "table", "col": 1, "file": "0002_schema.sql",
@@ -718,7 +718,7 @@
         "<code>security_barrier</code>, owned by the database owner; the API role (<code>&lt;owner&gt;_api</code>) has no access to the tables underneath."
       ],
       "writtenBy": [],
-      "readBy": ["api.get", "api.search", "api.who_owns", "api.context", "api.update", "authz.access_matrix"]
+      "readBy": ["api.get", "api.search", "api.who_owns", "api.who_owns_paths", "api.context", "api.update", "authz.access_matrix"]
     },
     {
       "id": "api.link", "kind": "view", "col": 4, "file": "0005_access.sql",
@@ -885,6 +885,11 @@
       "does": "Full-text search: the GIN index finds candidates, api.resource decides visibility.", "touches": ["catalog.resource", "api.resource"] },
     { "id": "api.who_owns", "file": "0005_access.sql", "sig": "who_owns(ref) → table(owner, path)",
       "does": "Each owner with the path that proves it; steps the viewer cannot see are shown as (hidden).", "touches": ["catalog.resource", "api.resource"] },
+    { "id": "api.who_owns_paths", "file": "0007_api_lookups.sql", "sig": "who_owns_paths(ref) → table(owner, refs[], links[])",
+      "does": "The same answer as who_owns, with each path as arrays for typed API responses; a step the viewer cannot see is null.", "touches": ["catalog.resource", "api.resource"] },
+    { "id": "api.user_for_subject", "file": "0007_api_lookups.sql", "sig": "user_for_subject(source, subject) → setof text",
+      "does": "The user a verified token belongs to: the live user whose external id from the identity source is the token's subject. At most two rows, so an ambiguous subject is detectable. Called before a viewer is set.",
+      "touches": ["catalog.resource_source", "catalog.resource"] },
     { "id": "api.context", "file": "0005_access.sql", "sig": "context(focus[], depth = 2, max_resources = 60) → jsonb",
       "does": "A bounded neighbourhood for agents, walked in both directions over api.link. Filtering happens before the budget, so truncation never reveals hidden resources.",
       "touches": ["api.resource", "api.link"] },
