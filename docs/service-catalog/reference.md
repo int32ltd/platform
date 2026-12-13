@@ -14,6 +14,7 @@ Contents:
 - [Link integrity](#link-integrity)
 - [Authorization model](#authorization-model)
 - [Visibility](#visibility)
+- [Organisations](#organisations)
 - [Enforcement points](#enforcement-points)
 - [Group membership freshness](#group-membership-freshness)
 - [Ingestion](#ingestion)
@@ -279,14 +280,121 @@ Set per kind with `visibility`. Default is `owner`.
 
 | `visibility` | Who can read | Typical use |
 |---|---|---|
-| `owner` (default) | owning team members, kind editors, platform admins/auditors | cloud resources, secrets metadata, cost data, anything with sensitive properties |
-| `org` | any authenticated user | `team`, `system`, `component` *identity and ownership fields* |
+| `owner` (default) | owning team members, kind editors, admins/auditors of the resource's organisation or an ancestor | cloud resources, secrets metadata, cost data, anything with sensitive properties |
+| `org` | members of the resource's organisation and of its ancestors ([Organisations](#organisations)) | `team`, `system`, `component` *identity and ownership fields* |
 
 `org` can be combined with **property-level sensitivity**: a kind may mark
 properties `sensitivity: owner`, in which case the resource is listed to everyone
 but those properties are redacted unless `can_view` passes. This is what lets
 "everyone can see that checkout-service exists and payments owns it; only
 payments sees its on-call rota and cost" work without per-resource rules.
+
+## Organisations
+
+One catalog serves several organisations. Each is an isolated tenant: its
+resources, links, sources, custom kinds, runs, cursors and change log are its
+own. Organisations form a forest, a parent with any number of children, and
+access flows **down** it only: a parent's members can read into its
+descendants, never up or sideways.
+
+Status: designed, not built. The catalog currently has one implicit
+organisation.
+
+### Model
+
+| Item | Rule |
+|---|---|
+| Identity | `id` (lowercase, `[a-z0-9-]`, unique in the catalog), `title`, `parent` (none for a root) |
+| Hierarchy | a forest; no cycles; depth limit 6. Moving an organisation (changing `parent`) is an operator action and changes who can read it at once |
+| Identity provider mapping | `idpOrgIds`: the identity provider's organisation ids whose users are this organisation's members (ZITADEL: `urn:zitadel:iam:user:resourceowner:id`). An IdP organisation maps to at most one catalog organisation |
+| Created by | the deployment operator (`catalog.define_organisation`, owner role), not the API, until organisation administration is designed |
+| Admins and auditors | each organisation has its own admins and auditors (users or identity groups of that organisation), replacing the single `platform:default` |
+
+### What belongs to an organisation
+
+| Item | Scope |
+|---|---|
+| resources, links, provenance, change log | the organisation; refs (`kind:identifier`) are unique within it |
+| sources and their runs and cursors | the organisation: a source writes into exactly one organisation |
+| kinds | built-in kinds are global; custom kinds belong to the organisation that defines them |
+| users and identity groups | the organisation their identity provider organisation maps to |
+
+**Links never cross organisations.** A link's target ref resolves only within
+the link's organisation; a ref naming nothing there stays a dangling link, as
+today ([Link integrity](#link-integrity)).
+
+### Who can read what
+
+The viewer is the user their token names, in their **home organisation** (the
+mapping of their IdP organisation). The viewer's readable set is the home
+organisation and all its descendants.
+
+| In organisation O, a resource of a kind with | readable by |
+|---|---|
+| `visibility: org` | members of O or of any ancestor of O |
+| `visibility: owner` | members of the owning team (a team in O), editors of the kind, admins and auditors of O or of any ancestor |
+| sensitive properties | the `owner` rule above |
+
+Writing stays inside one organisation: `can_edit` needs ownership in O, or a
+kind editor or admin of O. **Admins of an ancestor can edit in descendants.**
+Members of an ancestor can read, not edit.
+
+A user who is not a member of any organisation (no mapping) can read nothing.
+
+### Requests
+
+| Item | Rule |
+|---|---|
+| Choosing the organisation | header `x-catalog-organisation: <id>`; absent means the viewer's home organisation |
+| An organisation outside the readable set | `NOT_FOUND`, the same as one that doesn't exist |
+| Subtree reads | `SearchResources` takes `scope: SUBTREE` to search O and its descendants; each result carries `organisation` |
+| Ingestion | the source's organisation comes from the feeder's identity (`CATALOG_SOURCE_CLIENTS`: `subject=organisation/source`); the header is ignored |
+
+### Authorization model changes
+
+OpenFGA gets an `organisation` type. The kind and resource relations then
+reach admins, auditors and members through the resource's organisation, not
+through `platform`:
+
+```
+type organisation
+  relations
+    define parent: [organisation]
+    define member: [user, identity_group#member]
+    define admin: [user, identity_group#member] or admin from parent
+    define auditor: [user, identity_group#member] or auditor from parent
+    define reader: member or reader from parent
+
+type kind
+  relations
+    define organisation: [organisation]
+    define org_viewer: reader from organisation       # replaces [user:*]
+    define editor: [team#member, identity_group#member]
+    define admin: admin from organisation
+    define auditor: auditor from organisation
+```
+
+`reader from parent` is what makes access flow down. A child's readers
+include its parent's readers, so members of every ancestor are readers.
+Built-in kinds, which are global, get one `kind` object per organisation
+(`kind:<org>/<kind>`). Resource relations keep their shape. The SQL rule
+gets the same change, and the [drift check](../data-store/reference.md#drift-check)
+covers it.
+
+### Storage
+
+- Every tenant table gets `organisation_id`. Unique keys and foreign keys
+  include it, so a row can only reference rows of its own organisation.
+- Table `catalog.organisation` holds organisations. A closure table
+  `catalog.organisation_closure (ancestor, descendant, depth)`, maintained by
+  `define_organisation`, makes "O and its descendants" a single indexed
+  lookup.
+- The viewer's readable set and admin set are resolved once per transaction,
+  where the viewer is already resolved, and every read function filters on
+  them. Invariant tests check that no read or write crosses an organisation
+  that the rules above don't allow.
+- Existing data moves into one organisation, `default`, in the migration
+  that adds the column.
 
 ## Enforcement points
 
@@ -342,7 +450,7 @@ scan as the safety net:
 |---|---|---|---|---|
 | **Full scan** | the feeder lists everything, on a schedule | every source that can list; HR, portfolio tools | none | `full`: mark-and-sweep, drop guard |
 | **Incremental pull** | the feeder asks "what changed since X" | Entra ID delta query, ZITADEL events API, CloudTrail lookup, LDAP diff | the source's delta token or sequence | `delta`, or none |
-| **Push** | the source calls the feeder (webhook) | GitHub, Argo CD, PagerDuty, Okta event hooks | none: the source owns delivery | none |
+| **Push** | the source calls the feeder (webhook) | GitHub, Argo CD, PagerDuty, Okta event hooks, ZITADEL Actions v2 (no retries, so always paired with the events pull) | none: the source owns delivery | none |
 | **Watch** | the feeder holds a stream open | Kubernetes watch, LDAP persistent search | the stream's position (`resourceVersion`) | none; a lost position (`410 Gone`) becomes a full scan |
 
 Rules every feeder follows, whatever the mode:

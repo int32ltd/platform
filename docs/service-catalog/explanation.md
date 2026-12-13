@@ -28,6 +28,7 @@ Contents:
 - [Why ownership is inferred, not configured](#why-ownership-is-inferred-not-configured)
 - [Permissions are part of the map](#permissions-are-part-of-the-map)
 - [Owner-only visibility and what it costs](#owner-only-visibility-and-what-it-costs)
+- [Organisations are isolated, and access flows down](#organisations-are-isolated-and-access-flows-down)
 - [Agents are not special](#agents-are-not-special)
 - [Why query the catalog instead of live systems](#why-query-the-catalog-instead-of-live-systems)
 - [Why feeders both listen and scan](#why-feeders-both-listen-and-scan)
@@ -205,6 +206,42 @@ kinds as `org` with sensitive properties redacted, and everything else as
 `owner`. This is a policy choice for the platform owners; the mechanism
 supports either.
 
+## Organisations are isolated, and access flows down
+
+One deployment serves several organisations: separate companies, or a group
+and its subsidiaries. They need two things at once:
+
+- **isolation**, so one organisation's map never shows in another's;
+- **roll-up**, so a group's platform team can see across its subsidiaries.
+
+**Isolated tenants** answer the first. Every row belongs to one
+organisation, and the database functions that already enforce visibility
+also enforce the boundary. Links never cross it, so ownership and the graph
+can't leak through a dangling ref.
+
+**Access flowing down** answers the second, and only the second. A parent's
+members read into its children (`org`-visible kinds), and a parent's admins
+and auditors see everything below, which is what group-level operations and
+audit need. Children see neither their parent nor their siblings. Sharing
+upwards or sideways, for example a group platform's components that
+subsidiaries link to, was considered and left out: it would make links cross
+organisations, and every visibility rule would then have to answer "whose
+rule applies?". If that need is real, the narrower step is to let children
+inherit their parent's custom kind definitions (open question 6).
+
+The hierarchy lives in the catalog, not the identity provider. ZITADEL's
+organisations are flat. They give each person a home organisation (the
+`resourceowner` claim), and the catalog maps that to its own tree. One
+identity provider can then serve many catalog organisations, and the tree
+can be reorganised without moving users. In the authorization model the
+tree is one relation, `reader from parent`. OpenFGA evaluates that
+natively, and SQL answers it with one closure-table lookup.
+
+Note: before this, `visibility: org` meant any authenticated user. With
+organisations it means any member of the resource's organisation or an
+ancestor. That is the same rule for a deployment with a single
+organisation.
+
 ## Agents are not special
 
 Agents are not special. An MCP server acts **on behalf of** the calling user
@@ -308,6 +345,9 @@ Decided in this document:
   they agree.
 - Postgres-backed catalog service rather than DataHub as the store; the
   platform-abstraction docs are updated to match.
+- Organisations are isolated tenants in a forest. Access flows down: a
+  parent's members read into descendants, its admins and auditors see and
+  administer everything below, and links never cross organisations.
 - Feeders combine a fast mode (push, watch or incremental pull) with a
   scheduled full scan. Events trigger reads of current state, writes are
   ordered by `observedAt`, and cursors are stored in the catalog with the
@@ -340,3 +380,13 @@ Open, needing a decision from the platform owners:
    queue). Recommendation: the public gateway route. Signature verification
    makes it no weaker than a relay, and it has one fewer moving part.
    This needs confirming with whoever owns the ingress.
+6. **Do child organisations inherit their parent's custom kinds?**
+   ([Organisations](./reference.md#organisations)). Today a custom kind
+   belongs to the organisation that defines it. Inheriting definitions (not
+   resources) would let a group standardise kinds across subsidiaries
+   without making links cross organisations. Recommendation: not until a
+   group asks for it.
+7. **Who administers organisations.** Organisations are created by the
+   deployment operator for now. An API for an organisation's admins to
+   create children, and to map IdP organisations, needs its own design:
+   who may create a child, and whether a child can leave its parent.
